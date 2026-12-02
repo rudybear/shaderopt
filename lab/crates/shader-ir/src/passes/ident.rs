@@ -8,11 +8,21 @@
 //! distinguish the sign of zero, but it is the one identity here that is not bit-exact on every
 //! input. `x + (-0.0)`, `x - (+0.0)`, `x * 1`, `x / 1` and `-(-x)` are exact for every x.
 
-use super::consts::{self, CV};
-use super::{def_inst, describe, id_op, remove_defs, replace_uses, Class, EditOp, Opts};
-use crate::lift::Lifted;
-use spirv::Op;
 use std::collections::HashSet;
+
+use spirv::Op;
+
+use super::Class;
+use super::EditOp;
+use super::Opts;
+use super::consts::CV;
+use super::consts::{self};
+use super::def_inst;
+use super::describe;
+use super::id_op;
+use super::remove_defs;
+use super::replace_uses;
+use crate::lift::Lifted;
 
 pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
     let mut total = 0;
@@ -27,7 +37,7 @@ pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
 }
 
 fn is_one(l: &Lifted, id: u32) -> bool {
-    consts::read(l, id).map_or(false, |c| c.is_splat_f(1.0) || c.is_splat_i(1))
+    consts::read(l, id).is_some_and(|c| c.is_splat_f(1.0) || c.is_splat_i(1))
 }
 
 /// `Some(is_negative_zero_free)`: `Some(true)` for integer 0 or float -0.0, `Some(false)` for
@@ -64,7 +74,9 @@ fn round(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
                 }
                 let a = id_op(inst, 0);
                 let bb = id_op(inst, 1);
-                let (Some(a), Some(bb)) = (a, bb.or(a)) else { continue };
+                let (Some(a), Some(bb)) = (a, bb.or(a)) else {
+                    continue;
+                };
                 let mut hit: Option<(u32, &str)> = None;
                 match inst.class.opcode {
                     Op::FMul | Op::IMul => {
@@ -81,16 +93,37 @@ fn round(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
                     }
                     Op::FAdd | Op::IAdd => {
                         if let Some(clean) = zero_kind(l, bb) {
-                            hit = Some((a, if clean { "x+0" } else { "x+0 (sign of -0.0 not preserved)" }));
+                            hit = Some((
+                                a,
+                                if clean {
+                                    "x+0"
+                                } else {
+                                    "x+0 (sign of -0.0 not preserved)"
+                                },
+                            ));
                         } else if let Some(clean) = zero_kind(l, a) {
-                            hit = Some((bb, if clean { "0+x" } else { "0+x (sign of -0.0 not preserved)" }));
+                            hit = Some((
+                                bb,
+                                if clean {
+                                    "0+x"
+                                } else {
+                                    "0+x (sign of -0.0 not preserved)"
+                                },
+                            ));
                         }
                     }
                     Op::FSub | Op::ISub => {
                         if let Some(clean) = zero_kind(l, bb) {
                             // x - (+0.0) is exact for every x; x - (-0.0) maps -0.0 to +0.0.
                             let is_float = inst.class.opcode == Op::FSub;
-                            hit = Some((a, if !is_float || !clean { "x-0" } else { "x-(-0) (sign of -0.0 not preserved)" }));
+                            hit = Some((
+                                a,
+                                if !is_float || !clean {
+                                    "x-0"
+                                } else {
+                                    "x-(-0) (sign of -0.0 not preserved)"
+                                },
+                            ));
                         }
                     }
                     Op::FDiv | Op::SDiv | Op::UDiv => {
@@ -130,7 +163,11 @@ fn round(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
     for (id, mut rep, detail) in edits {
         // Chains within one round: if the replacement was itself replaced, follow it.
         let mut guard = 0;
-        while let Some(o) = ops.iter().rev().find(|o| o.pass == "ident" && o.target == rep && removed.contains(&rep)) {
+        while let Some(o) = ops
+            .iter()
+            .rev()
+            .find(|o| o.pass == "ident" && o.target == rep && removed.contains(&rep))
+        {
             rep = o.replaced_by.unwrap();
             guard += 1;
             if guard > 16 {
@@ -139,7 +176,13 @@ fn round(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
         }
         replace_uses(l, id, rep);
         removed.insert(id);
-        ops.push(EditOp { pass: "ident", class: Class::Exact, target: id, replaced_by: Some(rep), detail });
+        ops.push(EditOp {
+            pass: "ident",
+            class: Class::Exact,
+            target: id,
+            replaced_by: Some(rep),
+            detail,
+        });
     }
     remove_defs(l, &removed);
     l.reanalyze().expect("reanalyze after ident");

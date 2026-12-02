@@ -29,17 +29,40 @@
 //! [`crate::interp::dump`]); `plan.json` lists, per member, the type, the source id, a textual
 //! reconstruction of the expression and the uniform members it depends on.
 
-use super::cfg::Cfg;
-use super::consts::{self, CV};
-use super::{fresh_id, glsl_op, id_op, inst_at, is_pure, pointer_root, real_uses, remove_defs, replace_uses, Class, EditOp};
-use crate::analysis::rate::{self, Rate, Rates};
-use crate::analysis::Body;
-use crate::lift::{Lifted, Site, Type};
-use anyhow::{anyhow, Result};
-use rspirv::dr::{Instruction, Operand};
-use spirv::{Decoration, Op, StorageClass};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::rc::Rc;
+
+use anyhow::Result;
+use anyhow::anyhow;
+use rspirv::dr::Instruction;
+use rspirv::dr::Operand;
+use spirv::Decoration;
+use spirv::Op;
+use spirv::StorageClass;
+
+use super::Class;
+use super::EditOp;
+use super::cfg::Cfg;
+use super::consts::CV;
+use super::consts::{self};
+use super::fresh_id;
+use super::glsl_op;
+use super::id_op;
+use super::inst_at;
+use super::is_pure;
+use super::pointer_root;
+use super::real_uses;
+use super::remove_defs;
+use super::replace_uses;
+use crate::analysis::Body;
+use crate::analysis::rate::Rate;
+use crate::analysis::rate::Rates;
+use crate::analysis::rate::{self};
+use crate::lift::Lifted;
+use crate::lift::Site;
+use crate::lift::Type;
 
 /// One entry of `plan.json`.
 #[derive(Clone, Debug)]
@@ -96,12 +119,21 @@ pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, min_ops: usize) -> Result<Hois
         let rates = rate::analyze(&body)?;
         select(l, &body, &rates, min_ops)
     };
-    let mut report = HoistReport { candidates: hoists.len(), ..Default::default() };
+    let mut report = HoistReport {
+        candidates: hoists.len(),
+        ..Default::default()
+    };
     let Some((block_var, st, storage)) = block else {
         return Ok(report);
     };
-    let block_name = l.name(block_var).map(String::from).unwrap_or_else(|| format!("%{block_var}"));
-    let struct_name = l.name(st).map(String::from).unwrap_or_else(|| block_name.clone());
+    let block_name = l
+        .name(block_var)
+        .map(String::from)
+        .unwrap_or_else(|| format!("%{block_var}"));
+    let struct_name = l
+        .name(st)
+        .map(String::from)
+        .unwrap_or_else(|| block_name.clone());
     report.block = Some(block_name);
     if hoists.is_empty() {
         return Ok(report);
@@ -129,18 +161,29 @@ pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, min_ops: usize) -> Result<Hois
         let m = next_member;
         next_member += 1;
         let member = format!("h_{}", h.root);
-        l.module.types_global_values[si].operands.push(Operand::IdRef(h.ty));
+        l.module.types_global_values[si]
+            .operands
+            .push(Operand::IdRef(h.ty));
         l.module.annotations.push(Instruction::new(
             Op::MemberDecorate,
             None,
             None,
-            vec![Operand::IdRef(st), Operand::LiteralBit32(m), Operand::Decoration(Decoration::Offset), Operand::LiteralBit32(offset)],
+            vec![
+                Operand::IdRef(st),
+                Operand::LiteralBit32(m),
+                Operand::Decoration(Decoration::Offset),
+                Operand::LiteralBit32(offset),
+            ],
         ));
         l.module.debug_names.push(Instruction::new(
             Op::MemberName,
             None,
             None,
-            vec![Operand::IdRef(st), Operand::LiteralBit32(m), Operand::LiteralString(member.clone())],
+            vec![
+                Operand::IdRef(st),
+                Operand::LiteralBit32(m),
+                Operand::LiteralString(member.clone()),
+            ],
         ));
         members.push((m, offset, member));
     }
@@ -153,13 +196,22 @@ pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, min_ops: usize) -> Result<Hois
             let mut chain = vec![ty];
             if let Some(Site::Global(ti)) = l.defs.get(&ty).copied() {
                 if l.module.types_global_values[ti].class.opcode == Op::TypeVector {
-                    if let Some(Operand::IdRef(comp)) = l.module.types_global_values[ti].operands.first() {
+                    if let Some(Operand::IdRef(comp)) =
+                        l.module.types_global_values[ti].operands.first()
+                    {
                         chain.insert(0, *comp);
                     }
                 }
             }
             for t in chain {
-                let Some(pos) = l.module.types_global_values.iter().position(|i| i.result_id == Some(t)) else { continue };
+                let Some(pos) = l
+                    .module
+                    .types_global_values
+                    .iter()
+                    .position(|i| i.result_id == Some(t))
+                else {
+                    continue;
+                };
                 if pos > si_now {
                     let inst = l.module.types_global_values.remove(pos);
                     l.module.types_global_values.insert(si_now, inst);
@@ -167,7 +219,7 @@ pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, min_ops: usize) -> Result<Hois
                 }
             }
         }
-        l.reanalyze();
+        l.reanalyze()?;
     }
     // Apply in descending layout order so that insertions never shift a pending site.
     let mut order: Vec<usize> = (0..hoists.len()).collect();
@@ -179,13 +231,25 @@ pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, min_ops: usize) -> Result<Hois
         let (m, offset, member) = members[i].clone();
         // The load.
         let ptr_ty = pointer_type(l, storage, h.ty);
-        let idx = consts::intern(l, int_ty, &CV::I(m)).ok_or_else(|| anyhow!("cannot intern member index {m}"))?;
+        let idx = consts::intern(l, int_ty, &CV::I(m))
+            .ok_or_else(|| anyhow!("cannot intern member index {m}"))?;
         let ac = fresh_id(l);
         let ld = fresh_id(l);
         let (fi, bi, ii) = h.site;
         let insts = &mut l.module.functions[fi].blocks[bi].instructions;
-        insts.insert(ii + 1, Instruction::new(Op::AccessChain, Some(ptr_ty), Some(ac), vec![Operand::IdRef(block_var), Operand::IdRef(idx)]));
-        insts.insert(ii + 2, Instruction::new(Op::Load, Some(h.ty), Some(ld), vec![Operand::IdRef(ac)]));
+        insts.insert(
+            ii + 1,
+            Instruction::new(
+                Op::AccessChain,
+                Some(ptr_ty),
+                Some(ac),
+                vec![Operand::IdRef(block_var), Operand::IdRef(idx)],
+            ),
+        );
+        insts.insert(
+            ii + 2,
+            Instruction::new(Op::Load, Some(h.ty), Some(ld), vec![Operand::IdRef(ac)]),
+        );
         replace_uses(l, h.root, ld);
         for &a in &h.aliases {
             replace_uses(l, a, ld);
@@ -196,7 +260,10 @@ pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, min_ops: usize) -> Result<Hois
             class: Class::Exact,
             target: h.root,
             replaced_by: Some(ld),
-            detail: format!("hoisted {} instructions into {struct_name}.{member} ({ty_name})", h.ops),
+            detail: format!(
+                "hoisted {} instructions into {struct_name}.{member} ({ty_name})",
+                h.ops
+            ),
         });
         entries.push((
             i,
@@ -227,7 +294,11 @@ pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, min_ops: usize) -> Result<Hois
 /// The `Block`-decorated `Uniform` variable (else `PushConstant`): `(variable, struct, storage)`.
 fn find_block(l: &Lifted) -> Option<(u32, u32, StorageClass)> {
     for sc in [StorageClass::Uniform, StorageClass::PushConstant] {
-        if let Some(v) = l.variables.iter().find(|v| v.storage == sc && v.block && matches!(l.types.get(&v.pointee), Some(Type::Struct { .. }))) {
+        if let Some(v) = l.variables.iter().find(|v| {
+            v.storage == sc
+                && v.block
+                && matches!(l.types.get(&v.pointee), Some(Type::Struct { .. }))
+        }) {
             return Some((v.id, v.pointee, sc));
         }
     }
@@ -237,13 +308,21 @@ fn find_block(l: &Lifted) -> Option<(u32, u32, StorageClass)> {
 /// `(size, alignment)` of a new std140 member of a hoistable type.
 fn std140_new(l: &Lifted, ty: u32) -> Option<(u32, u32)> {
     match l.types.get(&ty)? {
-        Type::Float { width: 32 } | Type::Int { width: 32, signed: true } => Some((4, 4)),
-        Type::Vector { elem, count } if matches!(l.types.get(elem), Some(Type::Float { width: 32 })) => match count {
-            2 => Some((8, 8)),
-            3 => Some((12, 16)),
-            4 => Some((16, 16)),
-            _ => None,
-        },
+        Type::Float { width: 32 }
+        | Type::Int {
+            width: 32,
+            signed: true,
+        } => Some((4, 4)),
+        Type::Vector { elem, count }
+            if matches!(l.types.get(elem), Some(Type::Float { width: 32 })) =>
+        {
+            match count {
+                2 => Some((8, 8)),
+                3 => Some((12, 16)),
+                4 => Some((16, 16)),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -252,33 +331,45 @@ fn std140_new(l: &Lifted, ty: u32) -> Option<(u32, u32)> {
 pub fn hoist_type_name(l: &Lifted, ty: u32) -> Option<&'static str> {
     match l.types.get(&ty)? {
         Type::Float { width: 32 } => Some("float"),
-        Type::Int { width: 32, signed: true } => Some("int"),
-        Type::Vector { elem, count } if matches!(l.types.get(elem), Some(Type::Float { width: 32 })) => match count {
-            2 => Some("vec2"),
-            3 => Some("vec3"),
-            4 => Some("vec4"),
-            _ => None,
-        },
+        Type::Int {
+            width: 32,
+            signed: true,
+        } => Some("int"),
+        Type::Vector { elem, count }
+            if matches!(l.types.get(elem), Some(Type::Float { width: 32 })) =>
+        {
+            match count {
+                2 => Some("vec2"),
+                3 => Some("vec3"),
+                4 => Some("vec4"),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
 
 fn align_up(x: u32, a: u32) -> u32 {
-    (x + a - 1) / a * a
+    x.div_ceil(a) * a
 }
 
 /// Best-effort std140 size of an existing member type (matrix/array strides from decorations).
 fn std140_size(l: &Lifted, ty: u32, member: Option<(u32, u32)>) -> u32 {
     match l.types.get(&ty) {
-        Some(Type::Bool) | Some(Type::Int { .. }) | Some(Type::Float { width: 32 }) | Some(Type::Float { width: 16 }) => 4,
+        Some(Type::Bool)
+        | Some(Type::Int { .. })
+        | Some(Type::Float { width: 32 })
+        | Some(Type::Float { width: 16 }) => 4,
         Some(Type::Float { .. }) => 8,
         Some(Type::Vector { elem, count }) => std140_size(l, *elem, None) * count,
         Some(Type::Matrix { column, columns }) => {
             let stride = member
                 .and_then(|(st, m)| l.member_decoration_u32(st, m, Decoration::MatrixStride))
                 .unwrap_or_else(|| align_up(std140_size(l, *column, None), 16));
-            let row_major = member.map_or(false, |(st, m)| {
-                l.member_decorations.get(&(st, m)).map_or(false, |d| d.iter().any(|x| x.decoration == Decoration::RowMajor))
+            let row_major = member.is_some_and(|(st, m)| {
+                l.member_decorations
+                    .get(&(st, m))
+                    .is_some_and(|d| d.iter().any(|x| x.decoration == Decoration::RowMajor))
             });
             let rows = match l.types.get(column) {
                 Some(Type::Vector { count, .. }) => *count,
@@ -288,7 +379,9 @@ fn std140_size(l: &Lifted, ty: u32, member: Option<(u32, u32)>) -> u32 {
         }
         Some(Type::Array { elem, len }) => {
             let n = l.array_len(*len).unwrap_or(1);
-            let stride = l.decoration_u32(ty, Decoration::ArrayStride).unwrap_or_else(|| align_up(std140_size(l, *elem, None), 16));
+            let stride = l
+                .decoration_u32(ty, Decoration::ArrayStride)
+                .unwrap_or_else(|| align_up(std140_size(l, *elem, None), 16));
             stride * n
         }
         Some(Type::Struct { .. }) => align_up(block_end(l, ty), 16),
@@ -298,11 +391,15 @@ fn std140_size(l: &Lifted, ty: u32, member: Option<(u32, u32)>) -> u32 {
 
 /// Offset just past the last byte of any member of struct `st`.
 fn block_end(l: &Lifted, st: u32) -> u32 {
-    let Some(Type::Struct { members }) = l.types.get(&st) else { return 0 };
+    let Some(Type::Struct { members }) = l.types.get(&st) else {
+        return 0;
+    };
     let mut end = 0;
     let mut running = 0;
     for (m, mty) in members.iter().enumerate() {
-        let off = l.member_decoration_u32(st, m as u32, Decoration::Offset).unwrap_or(running);
+        let off = l
+            .member_decoration_u32(st, m as u32, Decoration::Offset)
+            .unwrap_or(running);
         let size = std140_size(l, *mty, Some((st, m as u32)));
         running = off + size;
         end = end.max(running);
@@ -315,20 +412,46 @@ fn pointer_type(l: &mut Lifted, storage: StorageClass, pointee: u32) -> u32 {
         return *id;
     }
     let id = fresh_id(l);
-    l.module.types_global_values.push(Instruction::new(Op::TypePointer, None, Some(id), vec![Operand::StorageClass(storage), Operand::IdRef(pointee)]));
+    l.module.types_global_values.push(Instruction::new(
+        Op::TypePointer,
+        None,
+        Some(id),
+        vec![Operand::StorageClass(storage), Operand::IdRef(pointee)],
+    ));
     l.types.insert(id, Type::Pointer { storage, pointee });
-    l.defs.insert(id, Site::Global(l.module.types_global_values.len() - 1));
+    l.defs
+        .insert(id, Site::Global(l.module.types_global_values.len() - 1));
     id
 }
 
 fn int32_type(l: &mut Lifted) -> u32 {
-    if let Some((id, _)) = l.types.iter().find(|(_, t)| matches!(t, Type::Int { width: 32, signed: true })) {
+    if let Some((id, _)) = l.types.iter().find(|(_, t)| {
+        matches!(
+            t,
+            Type::Int {
+                width: 32,
+                signed: true
+            }
+        )
+    }) {
         return *id;
     }
     let id = fresh_id(l);
-    l.module.types_global_values.push(Instruction::new(Op::TypeInt, None, Some(id), vec![Operand::LiteralBit32(32), Operand::LiteralBit32(1)]));
-    l.types.insert(id, Type::Int { width: 32, signed: true });
-    l.defs.insert(id, Site::Global(l.module.types_global_values.len() - 1));
+    l.module.types_global_values.push(Instruction::new(
+        Op::TypeInt,
+        None,
+        Some(id),
+        vec![Operand::LiteralBit32(32), Operand::LiteralBit32(1)],
+    ));
+    l.types.insert(
+        id,
+        Type::Int {
+            width: 32,
+            signed: true,
+        },
+    );
+    l.defs
+        .insert(id, Site::Global(l.module.types_global_values.len() - 1));
     id
 }
 
@@ -409,7 +532,9 @@ fn select(l: &Lifted, body: &Body<'_>, rates: &Rates, min_ops: usize) -> Vec<Hoi
         if !s.is_maximal(v) {
             continue;
         }
-        let Some(Site::Inst(fi, b2, ii)) = l.defs.get(&v).copied() else { continue };
+        let Some(Site::Inst(fi, b2, ii)) = l.defs.get(&v).copied() else {
+            continue;
+        };
         debug_assert_eq!(b2, block);
         let mut expr = sub.expr.clone();
         if expr.len() > EXPR_CAP {
@@ -434,7 +559,9 @@ impl<'a> Sel<'a> {
     /// whose every store strictly dominates the load.
     fn build_forwarding(&mut self) {
         let l = self.l;
-        let cfgs: Vec<Cfg> = (0..l.module.functions.len()).map(|fi| Cfg::build(l, fi)).collect();
+        let cfgs: Vec<Cfg> = (0..l.module.functions.len())
+            .map(|fi| Cfg::build(l, fi))
+            .collect();
         // Candidate variables: Function variables and Private globals.
         let mut vars: Vec<u32> = Vec::new();
         for f in &l.module.functions {
@@ -448,7 +575,12 @@ impl<'a> Sel<'a> {
                 }
             }
         }
-        vars.extend(l.variables.iter().filter(|v| v.storage == StorageClass::Private).map(|v| v.id));
+        vars.extend(
+            l.variables
+                .iter()
+                .filter(|v| v.storage == StorageClass::Private)
+                .map(|v| v.id),
+        );
         for var in vars {
             let mut stores: Vec<(usize, usize, usize, u32)> = Vec::new();
             let mut loads: Vec<(usize, usize, usize, u32)> = Vec::new();
@@ -459,7 +591,11 @@ impl<'a> Sel<'a> {
                     break;
                 };
                 match inst.class.opcode {
-                    Op::Store if id_op(inst, 0) == Some(var) && id_op(inst, 1) != Some(var) && inst.operands.len() == 2 => {
+                    Op::Store
+                        if id_op(inst, 0) == Some(var)
+                            && id_op(inst, 1) != Some(var)
+                            && inst.operands.len() == 2 =>
+                    {
                         stores.push((fi, bi, ii, id_op(inst, 1).unwrap()));
                     }
                     Op::Load if id_op(inst, 0) == Some(var) && inst.operands.len() == 1 => {
@@ -484,10 +620,10 @@ impl<'a> Sel<'a> {
             // every incoming definition.
             let nb = cfg.labels.len();
             let init = stores.len();
-            let mut gen: Vec<Option<usize>> = vec![None; nb];
+            let mut gen_def: Vec<Option<usize>> = vec![None; nb];
             for (k, &(_, sb, si, _)) in stores.iter().enumerate() {
-                if gen[sb].map_or(true, |g| stores[g].2 < si) {
-                    gen[sb] = Some(k);
+                if gen_def[sb].is_none_or(|g| stores[g].2 < si) {
+                    gen_def[sb] = Some(k);
                 }
             }
             let mut inn: Vec<Vec<usize>> = vec![Vec::new(); nb];
@@ -510,7 +646,7 @@ impl<'a> Sel<'a> {
                         }
                     }
                     i.sort_unstable();
-                    let o: Vec<usize> = match gen[b] {
+                    let o: Vec<usize> = match gen_def[b] {
                         Some(g) => vec![g],
                         None => i.clone(),
                     };
@@ -527,7 +663,12 @@ impl<'a> Sel<'a> {
             let mut all_forwardable = true;
             for &(_, lb, li, lid) in &loads {
                 // The last store before the load in its own block, else the block's entry set.
-                let local = stores.iter().enumerate().filter(|(_, s)| s.1 == lb && s.2 < li).max_by_key(|(_, s)| s.2).map(|(k, _)| k);
+                let local = stores
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.1 == lb && s.2 < li)
+                    .max_by_key(|(_, s)| s.2)
+                    .map(|(k, _)| k);
                 let reaching: Vec<usize> = match local {
                     Some(k) => vec![k],
                     None => inn[lb].clone(),
@@ -582,7 +723,11 @@ impl<'a> Sel<'a> {
                 return None;
             }
             let cv = consts::read(l, v)?;
-            return Some(Rc::new(Sub { nodes: BTreeSet::new(), deps: BTreeSet::new(), expr: fmt_const(l, c.ty, &cv) }));
+            return Some(Rc::new(Sub {
+                nodes: BTreeSet::new(),
+                deps: BTreeSet::new(),
+                expr: fmt_const(l, c.ty, &cv),
+            }));
         }
         let d = self.body.def(v)?;
         let inst = d.inst;
@@ -598,7 +743,11 @@ impl<'a> Sel<'a> {
                     let (top, path) = self.member_path(root, ptr)?;
                     let mut deps = BTreeSet::new();
                     deps.insert(top);
-                    Some(Rc::new(Sub { nodes: BTreeSet::new(), deps, expr: path }))
+                    Some(Rc::new(Sub {
+                        nodes: BTreeSet::new(),
+                        deps,
+                        expr: path,
+                    }))
                 }
                 StorageClass::Function | StorageClass::Private => {
                     let val = *self.resolve.get(&v)?;
@@ -645,7 +794,12 @@ impl<'a> Sel<'a> {
             let inst = super::def_inst(l, cur)?;
             match inst.class.opcode {
                 Op::AccessChain | Op::InBoundsAccessChain => {
-                    let idx: Vec<u32> = inst.operands.iter().skip(1).filter_map(|o| o.id_ref_any()).collect();
+                    let idx: Vec<u32> = inst
+                        .operands
+                        .iter()
+                        .skip(1)
+                        .filter_map(|o| o.id_ref_any())
+                        .collect();
                     for i in idx.iter().rev() {
                         chain.push(*i);
                     }
@@ -666,7 +820,10 @@ impl<'a> Sel<'a> {
             };
             match l.types.get(&ty)? {
                 Type::Struct { members } => {
-                    let name = l.member_name(ty, i).map(String::from).unwrap_or_else(|| format!("member{i}"));
+                    let name = l
+                        .member_name(ty, i)
+                        .map(String::from)
+                        .unwrap_or_else(|| format!("member{i}"));
                     if k == 0 {
                         top = Some(name.clone());
                         path = name;
@@ -716,15 +873,19 @@ impl<'a> Sel<'a> {
     /// Does the consumer at `site` absorb its hoistable operand into a larger hoistable value?
     fn absorbs(&mut self, site: Site) -> bool {
         let l = self.l;
-        let Some(inst) = inst_at(l, site) else { return false };
+        let Some(inst) = inst_at(l, site) else {
+            return false;
+        };
         if !matches!(site, Site::Inst(..)) {
             return false;
         }
         if inst.class.opcode == Op::Store {
             // Transparent when the stored-to variable forwards every load.
-            return id_op(inst, 0).map_or(false, |p| self.transparent.contains(&p));
+            return id_op(inst, 0).is_some_and(|p| self.transparent.contains(&p));
         }
-        let Some(r) = inst.result_id else { return false };
+        let Some(r) = inst.result_id else {
+            return false;
+        };
         self.absorbed_value(r)
     }
 
@@ -740,7 +901,11 @@ impl<'a> Sel<'a> {
         let l = self.l;
         let res = if self.rates.rate_of_id(r) != Rate::Uniform || self.info(r).is_none() {
             false
-        } else if l.result_types.get(&r).map_or(false, |t| hoist_type_name(l, *t).is_some()) {
+        } else if l
+            .result_types
+            .get(&r)
+            .is_some_and(|t| hoist_type_name(l, *t).is_some())
+        {
             true
         } else {
             let cs = self.consumers(r);
@@ -779,22 +944,42 @@ impl Classified {
             Shape::Call(name) => format!("{name}({})", a.join(", ")),
             Shape::Select => format!("({} ? {} : {})", arg(0), arg(1), arg(2)),
             Shape::Construct => {
-                let ty = inst.result_type.map(|t| l.type_name(t)).unwrap_or_else(|| "composite".into());
+                let ty = inst
+                    .result_type
+                    .map(|t| l.type_name(t))
+                    .unwrap_or_else(|| "composite".into());
                 format!("{ty}({})", a.join(", "))
             }
             Shape::Extract => {
                 let lits: Vec<u32> = lits(inst, 1);
-                let src_ty = id_op(inst, 0).and_then(|s| l.result_types.get(&s).or_else(|| l.constants.get(&s).map(|c| &c.ty)));
-                if lits.len() == 1 && matches!(src_ty.and_then(|t| l.types.get(t)), Some(Type::Vector { .. })) {
+                let src_ty = id_op(inst, 0).and_then(|s| {
+                    l.result_types
+                        .get(&s)
+                        .or_else(|| l.constants.get(&s).map(|c| &c.ty))
+                });
+                if lits.len() == 1
+                    && matches!(
+                        src_ty.and_then(|t| l.types.get(t)),
+                        Some(Type::Vector { .. })
+                    )
+                {
                     format!("{}.{}", arg(0), swizzle(&lits))
                 } else {
-                    format!("{}{}", arg(0), lits.iter().map(|i| format!("[{i}]")).collect::<String>())
+                    format!(
+                        "{}{}",
+                        arg(0),
+                        lits.iter().map(|i| format!("[{i}]")).collect::<String>()
+                    )
                 }
             }
             Shape::Shuffle => {
                 let lits: Vec<u32> = lits(inst, 2);
                 let n0 = id_op(inst, 0)
-                    .and_then(|s| l.result_types.get(&s).or_else(|| l.constants.get(&s).map(|c| &c.ty)))
+                    .and_then(|s| {
+                        l.result_types
+                            .get(&s)
+                            .or_else(|| l.constants.get(&s).map(|c| &c.ty))
+                    })
                     .and_then(|t| match l.types.get(t) {
                         Some(Type::Vector { count, .. }) => Some(*count),
                         _ => None,
@@ -803,9 +988,21 @@ impl Classified {
                 if lits.iter().all(|i| *i < n0) {
                     format!("{}.{}", arg(0), swizzle(&lits))
                 } else if id_op(inst, 0) == id_op(inst, 1) {
-                    format!("{}.{}", arg(0), swizzle(&lits.iter().map(|i| i % n0.max(1)).collect::<Vec<_>>()))
+                    format!(
+                        "{}.{}",
+                        arg(0),
+                        swizzle(&lits.iter().map(|i| i % n0.max(1)).collect::<Vec<_>>())
+                    )
                 } else {
-                    format!("shuffle({}, {}, [{}])", arg(0), arg(1), lits.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(","))
+                    format!(
+                        "shuffle({}, {}, [{}])",
+                        arg(0),
+                        arg(1),
+                        lits.iter()
+                            .map(|i| i.to_string())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    )
                 }
             }
             Shape::Copy => arg(0).to_string(),
@@ -825,20 +1022,43 @@ fn lits(inst: &Instruction, skip: usize) -> Vec<u32> {
 }
 
 fn swizzle(idx: &[u32]) -> String {
-    idx.iter().map(|i| ['x', 'y', 'z', 'w'].get(*i as usize).copied().unwrap_or('?')).collect()
+    idx.iter()
+        .map(|i| {
+            ['x', 'y', 'z', 'w']
+                .get(*i as usize)
+                .copied()
+                .unwrap_or('?')
+        })
+        .collect()
 }
 
 /// Whether an instruction may be part of a hoisted subtree, how to spell it, and whether it
 /// counts as an arithmetic/ext-inst op. `None` = ends the subtree (not hoistable).
 fn classify(l: &Lifted, inst: &Instruction) -> Option<Classified> {
     use Op::*;
-    let bin = |s: &'static str| Some(Classified { shape: Shape::Binary(s), counts: true });
-    let un = |s: &'static str| Some(Classified { shape: Shape::Unary(s), counts: true });
-    let call = |s: &str| Some(Classified { shape: Shape::Call(s.to_string()), counts: true });
+    let bin = |s: &'static str| {
+        Some(Classified {
+            shape: Shape::Binary(s),
+            counts: true,
+        })
+    };
+    let un = |s: &'static str| {
+        Some(Classified {
+            shape: Shape::Unary(s),
+            counts: true,
+        })
+    };
+    let call = |s: &str| {
+        Some(Classified {
+            shape: Shape::Call(s.to_string()),
+            counts: true,
+        })
+    };
     match inst.class.opcode {
         FAdd | IAdd => bin("+"),
         FSub | ISub => bin("-"),
-        FMul | IMul | VectorTimesScalar | MatrixTimesScalar | VectorTimesMatrix | MatrixTimesVector | MatrixTimesMatrix => bin("*"),
+        FMul | IMul | VectorTimesScalar | MatrixTimesScalar | VectorTimesMatrix
+        | MatrixTimesVector | MatrixTimesMatrix => bin("*"),
         FDiv | SDiv | UDiv => bin("/"),
         FRem | SRem | UMod | SMod | FMod => bin("%"),
         FNegate | SNegate => un("-"),
@@ -849,7 +1069,9 @@ fn classify(l: &Lifted, inst: &Instruction) -> Option<Classified> {
         FOrdLessThan | FUnordLessThan | SLessThan | ULessThan => bin("<"),
         FOrdGreaterThan | FUnordGreaterThan | SGreaterThan | UGreaterThan => bin(">"),
         FOrdLessThanEqual | FUnordLessThanEqual | SLessThanEqual | ULessThanEqual => bin("<="),
-        FOrdGreaterThanEqual | FUnordGreaterThanEqual | SGreaterThanEqual | UGreaterThanEqual => bin(">="),
+        FOrdGreaterThanEqual | FUnordGreaterThanEqual | SGreaterThanEqual | UGreaterThanEqual => {
+            bin(">=")
+        }
         FOrdEqual | FUnordEqual | IEqual | LogicalEqual => bin("=="),
         FOrdNotEqual | FUnordNotEqual | INotEqual | LogicalNotEqual => bin("!="),
         LogicalAnd => bin("&&"),
@@ -868,14 +1090,34 @@ fn classify(l: &Lifted, inst: &Instruction) -> Option<Classified> {
         All => call("all"),
         IsNan => call("isnan"),
         IsInf => call("isinf"),
-        Select => Some(Classified { shape: Shape::Select, counts: true }),
-        CompositeConstruct => Some(Classified { shape: Shape::Construct, counts: false }),
-        CompositeExtract => Some(Classified { shape: Shape::Extract, counts: false }),
-        VectorShuffle => Some(Classified { shape: Shape::Shuffle, counts: false }),
-        CopyObject | CopyLogical => Some(Classified { shape: Shape::Copy, counts: false }),
+        Select => Some(Classified {
+            shape: Shape::Select,
+            counts: true,
+        }),
+        CompositeConstruct => Some(Classified {
+            shape: Shape::Construct,
+            counts: false,
+        }),
+        CompositeExtract => Some(Classified {
+            shape: Shape::Extract,
+            counts: false,
+        }),
+        VectorShuffle => Some(Classified {
+            shape: Shape::Shuffle,
+            counts: false,
+        }),
+        CopyObject | CopyLogical => Some(Classified {
+            shape: Shape::Copy,
+            counts: false,
+        }),
         ExtInst => {
             let g = glsl_op(l, inst)?;
-            if matches!(g, spirv::GLOp::InterpolateAtCentroid | spirv::GLOp::InterpolateAtSample | spirv::GLOp::InterpolateAtOffset) {
+            if matches!(
+                g,
+                spirv::GlslStd450Op::InterpolateAtCentroid
+                    | spirv::GlslStd450Op::InterpolateAtSample
+                    | spirv::GlslStd450Op::InterpolateAtOffset
+            ) {
                 return None;
             }
             call(&glsl_name(g))
@@ -885,10 +1127,12 @@ fn classify(l: &Lifted, inst: &Instruction) -> Option<Classified> {
 }
 
 /// GLSL-ish spelling of a GLSL.std.450 op: `FMax -> max`, `Exp -> exp`, `InverseSqrt -> inversesqrt`.
-pub fn glsl_name(g: spirv::GLOp) -> String {
+pub fn glsl_name(g: spirv::GlslStd450Op) -> String {
     let s = format!("{g:?}");
     let s = match s.as_bytes() {
-        [b'F' | b'S' | b'U' | b'N', c, ..] if c.is_ascii_uppercase() && s.len() > 2 => s[1..].to_string(),
+        [b'F' | b'S' | b'U' | b'N', c, ..] if c.is_ascii_uppercase() && s.len() > 2 => {
+            s[1..].to_string()
+        }
         _ => s,
     };
     s.to_lowercase()
@@ -925,7 +1169,9 @@ pub fn remove_dead_variables(l: &mut Lifted, ops: &mut Vec<EditOp>) -> usize {
                     };
                     match u.class.opcode {
                         Op::Store if id_op(u, 0) == Some(var) && id_op(u, 1) != Some(var) => {}
-                        Op::Load if id_op(u, 0) == Some(var) && u.operands.len() == 1 => loads.push(u.result_id.unwrap()),
+                        Op::Load if id_op(u, 0) == Some(var) && u.operands.len() == 1 => {
+                            loads.push(u.result_id.unwrap())
+                        }
                         _ => {
                             simple = false;
                             break;
@@ -956,7 +1202,9 @@ pub fn remove_dead_variables(l: &mut Lifted, ops: &mut Vec<EditOp>) -> usize {
                     };
                     match u.class.opcode {
                         Op::Store => {
-                            let to_cand = id_op(u, 1) == Some(x) && id_op(u, 0) != Some(x) && id_op(u, 0).map_or(false, |p| cands.contains(&p));
+                            let to_cand = id_op(u, 1) == Some(x)
+                                && id_op(u, 0) != Some(x)
+                                && id_op(u, 0).is_some_and(|p| cands.contains(&p));
                             if !to_cand {
                                 ok = false;
                                 break 'outer;
@@ -1020,6 +1268,7 @@ pub fn remove_dead_variables(l: &mut Lifted, ops: &mut Vec<EditOp>) -> usize {
         });
     }
     remove_defs(l, &cands);
-    l.reanalyze().expect("reanalyze after hoist dead-variable removal");
+    l.reanalyze()
+        .expect("reanalyze after hoist dead-variable removal");
     sorted.len()
 }

@@ -20,10 +20,14 @@
 //! The whole thing iterates to a fixed point: inside each function until no result changes, and
 //! over the module until no variable rate changes.
 
-use super::Body;
-use anyhow::{bail, Result};
-use spirv::{Op, StorageClass};
 use std::collections::HashMap;
+
+use anyhow::Result;
+use anyhow::bail;
+use spirv::Op;
+use spirv::StorageClass;
+
+use super::Body;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Rate {
@@ -60,7 +64,11 @@ impl Rates {
         let inst = body.insts[k].inst;
         match inst.result_id {
             Some(id) => self.rate_of_id(id),
-            None => Body::id_operands(inst).iter().map(|o| self.rate_of_id(*o)).max().unwrap_or(Rate::Const),
+            None => Body::id_operands(inst)
+                .iter()
+                .map(|o| self.rate_of_id(*o))
+                .max()
+                .unwrap_or(Rate::Const),
         }
     }
 }
@@ -75,7 +83,10 @@ struct Ctx<'b, 'a> {
 }
 
 fn is_image_op(op: Op, name: &str) -> bool {
-    !matches!(op, Op::Image | Op::SampledImage | Op::TypeImage | Op::TypeSampledImage) && name.starts_with("Image")
+    !matches!(
+        op,
+        Op::Image | Op::SampledImage | Op::TypeImage | Op::TypeSampledImage
+    ) && name.starts_with("Image")
 }
 
 fn is_derivative(name: &str) -> bool {
@@ -91,9 +102,17 @@ impl<'b, 'a> Ctx<'b, 'a> {
         }
     }
 
-    fn analyze_fn(&mut self, fi: usize, param_rates: &[Rate], param_roots: &[Option<u32>]) -> Result<Rate> {
+    fn analyze_fn(
+        &mut self,
+        fi: usize,
+        param_rates: &[Rate],
+        param_roots: &[Option<u32>],
+    ) -> Result<Rate> {
         if self.stack.contains(&fi) {
-            bail!("recursive call to function %{} is not supported", self.body.lifted.functions[fi].id);
+            bail!(
+                "recursive call to function %{} is not supported",
+                self.body.lifted.functions[fi].id
+            );
         }
         self.stack.push(fi);
         self.visited[fi] = true;
@@ -122,7 +141,9 @@ impl<'b, 'a> Ctx<'b, 'a> {
                     }
                 }
             }
-            let rate_of = |local: &HashMap<u32, Rate>, id: u32| local.get(&id).copied().unwrap_or(Rate::Const);
+            let rate_of = |local: &HashMap<u32, Rate>, id: u32| {
+                local.get(&id).copied().unwrap_or(Rate::Const)
+            };
             let root_of = |roots: &HashMap<u32, Option<u32>>, id: u32| -> Option<u32> {
                 let mut cur = id;
                 for _ in 0..64 {
@@ -135,7 +156,11 @@ impl<'b, 'a> Ctx<'b, 'a> {
                     let d = body.def(cur)?;
                     match d.inst.class.opcode {
                         Op::Variable => return Some(cur),
-                        Op::AccessChain | Op::InBoundsAccessChain | Op::PtrAccessChain | Op::CopyObject | Op::CopyLogical => {
+                        Op::AccessChain
+                        | Op::InBoundsAccessChain
+                        | Op::PtrAccessChain
+                        | Op::CopyObject
+                        | Op::CopyLogical => {
                             cur = d.inst.operands.first().and_then(|o| o.id_ref_any())?;
                         }
                         _ => return None,
@@ -145,20 +170,41 @@ impl<'b, 'a> Ctx<'b, 'a> {
             };
             // Control rate of every block from the conditions it depends on.
             let ctrl: Vec<Rate> = (0..cfg.n)
-                .map(|b| cfg.ctrl_deps[b].iter().filter_map(|&a| cfg.cond[a]).map(|c| rate_of(&local, c)).max().unwrap_or(Rate::Const))
+                .map(|b| {
+                    cfg.ctrl_deps[b]
+                        .iter()
+                        .filter_map(|&a| cfg.cond[a])
+                        .map(|c| rate_of(&local, c))
+                        .max()
+                        .unwrap_or(Rate::Const)
+                })
                 .collect();
             for (bi, blk) in f.blocks.iter().enumerate() {
                 for inst in &blk.instructions {
                     let op = inst.class.opcode;
                     let ops = Body::id_operands(inst);
-                    let join = |local: &HashMap<u32, Rate>| ops.iter().map(|o| rate_of(local, *o)).max().unwrap_or(Rate::Const);
-                    let load_rate = |local: &HashMap<u32, Rate>, roots: &HashMap<u32, Option<u32>>, vars: &HashMap<u32, Rate>, ptr: u32| -> Rate {
+                    let join = |local: &HashMap<u32, Rate>| {
+                        ops.iter()
+                            .map(|o| rate_of(local, *o))
+                            .max()
+                            .unwrap_or(Rate::Const)
+                    };
+                    let load_rate = |local: &HashMap<u32, Rate>,
+                                     roots: &HashMap<u32, Option<u32>>,
+                                     vars: &HashMap<u32, Rate>,
+                                     ptr: u32|
+                     -> Rate {
                         let base = match root_of(roots, ptr) {
                             None => Rate::Pixel,
                             Some(root) => match body.storage_of_var(root) {
-                                Some(StorageClass::Uniform) | Some(StorageClass::PushConstant) | Some(StorageClass::UniformConstant) => Rate::Uniform,
+                                Some(StorageClass::Uniform)
+                                | Some(StorageClass::PushConstant)
+                                | Some(StorageClass::UniformConstant) => Rate::Uniform,
                                 Some(StorageClass::Input) => Rate::Pixel,
-                                Some(StorageClass::Function) | Some(StorageClass::Private) | Some(StorageClass::Output) | Some(StorageClass::Workgroup) => {
+                                Some(StorageClass::Function)
+                                | Some(StorageClass::Private)
+                                | Some(StorageClass::Output)
+                                | Some(StorageClass::Workgroup) => {
                                     vars.get(&root).copied().unwrap_or(Rate::Const)
                                 }
                                 _ => Rate::Pixel,
@@ -168,8 +214,19 @@ impl<'b, 'a> Ctx<'b, 'a> {
                     };
                     let mut result: Option<Rate> = None;
                     match op {
-                        Op::Nop | Op::Line | Op::NoLine | Op::SelectionMerge | Op::LoopMerge | Op::Branch | Op::Return | Op::Kill
-                        | Op::TerminateInvocation | Op::DemoteToHelperInvocation | Op::Unreachable | Op::BranchConditional | Op::Switch => {}
+                        Op::Nop
+                        | Op::Line
+                        | Op::NoLine
+                        | Op::SelectionMerge
+                        | Op::LoopMerge
+                        | Op::Branch
+                        | Op::Return
+                        | Op::Kill
+                        | Op::TerminateInvocation
+                        | Op::DemoteToHelperInvocation
+                        | Op::Unreachable
+                        | Op::BranchConditional
+                        | Op::Switch => {}
                         Op::Variable => {
                             roots.insert(inst.result_id.unwrap(), Some(inst.result_id.unwrap()));
                             result = Some(Rate::Const);
@@ -178,18 +235,26 @@ impl<'b, 'a> Ctx<'b, 'a> {
                             result = Some(load_rate(&local, &roots, &self.vars, ops[0]));
                         }
                         Op::Store => {
-                            let r = rate_of(&local, ops[1]).max(rate_of(&local, ops[0])).max(ctrl[bi]);
+                            let r = rate_of(&local, ops[1])
+                                .max(rate_of(&local, ops[0]))
+                                .max(ctrl[bi]);
                             if let Some(root) = root_of(&roots, ops[0]) {
                                 self.raise_var(root, r);
                             }
                         }
                         Op::CopyMemory => {
-                            let r = load_rate(&local, &roots, &self.vars, ops[1]).max(rate_of(&local, ops[0])).max(ctrl[bi]);
+                            let r = load_rate(&local, &roots, &self.vars, ops[1])
+                                .max(rate_of(&local, ops[0]))
+                                .max(ctrl[bi]);
                             if let Some(root) = root_of(&roots, ops[0]) {
                                 self.raise_var(root, r);
                             }
                         }
-                        Op::AccessChain | Op::InBoundsAccessChain | Op::PtrAccessChain | Op::CopyObject | Op::CopyLogical => {
+                        Op::AccessChain
+                        | Op::InBoundsAccessChain
+                        | Op::PtrAccessChain
+                        | Op::CopyObject
+                        | Op::CopyLogical => {
                             let root = root_of(&roots, ops[0]);
                             roots.insert(inst.result_id.unwrap(), root);
                             result = Some(join(&local));
@@ -197,7 +262,11 @@ impl<'b, 'a> Ctx<'b, 'a> {
                         Op::Phi => {
                             let mut r = Rate::Const;
                             for pair in inst.operands.chunks(2) {
-                                if let [rspirv::dr::Operand::IdRef(v), rspirv::dr::Operand::IdRef(pred)] = pair {
+                                if let [
+                                    rspirv::dr::Operand::IdRef(v),
+                                    rspirv::dr::Operand::IdRef(pred),
+                                ] = pair
+                                {
                                     r = r.max(rate_of(&local, *v));
                                     if let Some(&pb) = info.label_index.get(pred) {
                                         r = r.max(ctrl[pb]);
@@ -210,15 +279,21 @@ impl<'b, 'a> Ctx<'b, 'a> {
                             result = Some(r);
                         }
                         Op::FunctionCall => {
-                            let callee = *l.function_index.get(&ops[0]).ok_or_else(|| anyhow::anyhow!("call to unknown function %{}", ops[0]))?;
-                            let arg_rates: Vec<Rate> = ops[1..].iter().map(|a| rate_of(&local, *a)).collect();
-                            let arg_roots: Vec<Option<u32>> = ops[1..].iter().map(|a| root_of(&roots, *a)).collect();
+                            let callee = *l.function_index.get(&ops[0]).ok_or_else(|| {
+                                anyhow::anyhow!("call to unknown function %{}", ops[0])
+                            })?;
+                            let arg_rates: Vec<Rate> =
+                                ops[1..].iter().map(|a| rate_of(&local, *a)).collect();
+                            let arg_roots: Vec<Option<u32>> =
+                                ops[1..].iter().map(|a| root_of(&roots, *a)).collect();
                             result = Some(self.analyze_fn(callee, &arg_rates, &arg_roots)?);
                         }
                         Op::ReturnValue => {
                             ret = ret.max(rate_of(&local, ops[0]));
                         }
-                        _ if is_image_op(op, inst.class.opname) || is_derivative(inst.class.opname) => {
+                        _ if is_image_op(op, inst.class.opname)
+                            || is_derivative(inst.class.opname) =>
+                        {
                             result = Some(Rate::Pixel);
                         }
                         _ => {
@@ -252,8 +327,18 @@ impl<'b, 'a> Ctx<'b, 'a> {
 
 pub fn analyze(body: &Body<'_>) -> Result<Rates> {
     let l = body.lifted;
-    let mut ctx = Ctx { body, ids: HashMap::new(), vars: HashMap::new(), changed: false, stack: Vec::new(), visited: vec![false; l.functions.len()] };
-    let entry_fi = l.entry().ok().and_then(|e| l.function_index.get(&e.function).copied());
+    let mut ctx = Ctx {
+        body,
+        ids: HashMap::new(),
+        vars: HashMap::new(),
+        changed: false,
+        stack: Vec::new(),
+        visited: vec![false; l.functions.len()],
+    };
+    let entry_fi = l
+        .entry()
+        .ok()
+        .and_then(|e| l.function_index.get(&e.function).copied());
     if let Some(fi) = entry_fi {
         for _ in 0..1000 {
             ctx.changed = false;
@@ -276,5 +361,8 @@ pub fn analyze(body: &Body<'_>) -> Result<Rates> {
             }
         }
     }
-    Ok(Rates { ids: ctx.ids, vars: ctx.vars })
+    Ok(Rates {
+        ids: ctx.ids,
+        vars: ctx.vars,
+    })
 }

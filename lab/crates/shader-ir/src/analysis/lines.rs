@@ -7,11 +7,14 @@
 //! compared; the opcode sequence (and `GLSL.std.450` instruction numbers) must match exactly,
 //! otherwise mapping fails with an error naming the first mismatch.
 
+use anyhow::Result;
+use anyhow::bail;
+use rspirv::dr::Operand;
+use rspirv::dr::{self};
+use spirv::Op;
+
 use super::Body;
 use crate::lift::Lifted;
-use anyhow::{bail, Result};
-use rspirv::dr::{self, Operand};
-use spirv::Op;
 
 fn ext_num(inst: &dr::Instruction) -> Option<u32> {
     if inst.class.opcode != Op::ExtInst {

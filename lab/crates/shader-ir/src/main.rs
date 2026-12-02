@@ -3,20 +3,37 @@
 mod cli_demote;
 mod cli_rewrite;
 
-use anyhow::{anyhow, Context, Result};
-use clap::{Args, Parser, Subcommand};
-use shader_ir::interp::{self, EvalConfig, Filter, Mode, SamplerSpec};
-use shader_ir::lift::{self, Lifted, Type};
-use shader_ir::{bytes_from_words, npy, read_spv};
-use spirv::StorageClass;
 use std::path::PathBuf;
+
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::anyhow;
+use clap::Args;
+use clap::Parser;
+use clap::Subcommand;
+use shader_ir::bytes_from_words;
+use shader_ir::interp::EvalConfig;
+use shader_ir::interp::Filter;
+use shader_ir::interp::Mode;
+use shader_ir::interp::SamplerSpec;
+use shader_ir::interp::{self};
+use shader_ir::lift::Lifted;
+use shader_ir::lift::Type;
+use shader_ir::lift::{self};
+use shader_ir::npy;
+use shader_ir::read_spv;
+use spirv::StorageClass;
 
 mod cli_analyze;
 mod cli_approx;
 mod cli_hoist;
 
 #[derive(Parser)]
-#[command(name = "shader-ir", version, about = "Shader lab CPU model: lossless SPIR-V lift and fragment interpreter")]
+#[command(
+    name = "shader-ir",
+    version,
+    about = "Shader lab CPU model: lossless SPIR-V lift and fragment interpreter"
+)]
 struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
@@ -105,7 +122,8 @@ struct EvalArgs {
 }
 
 fn split_kv<'a>(s: &'a str, what: &str) -> Result<(&'a str, &'a str)> {
-    s.split_once('=').ok_or_else(|| anyhow!("--{what} {s:?}: expected name=value"))
+    s.split_once('=')
+        .ok_or_else(|| anyhow!("--{what} {s:?}: expected name=value"))
 }
 
 fn main() {
@@ -140,7 +158,8 @@ fn run() -> Result<()> {
                 println!("first differing word: {:?}", rt.first_diff_word);
             }
             if let Some(out) = out {
-                std::fs::write(&out, bytes_from_words(&out_words)).with_context(|| format!("cannot write {}", out.display()))?;
+                std::fs::write(&out, bytes_from_words(&out_words))
+                    .with_context(|| format!("cannot write {}", out.display()))?;
                 println!("wrote {}", out.display());
             }
             if !rt.body_identical {
@@ -161,7 +180,10 @@ fn run() -> Result<()> {
         Cmd::Demote(a) => cli_demote::run(a),
         Cmd::Eval(a) => {
             if let Some(n) = a.threads {
-                rayon::ThreadPoolBuilder::new().num_threads(n).build_global().ok();
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(n)
+                    .build_global()
+                    .ok();
             }
             let words = read_spv(&a.spv)?;
             let lifted = Lifted::load(&words)?;
@@ -175,7 +197,9 @@ fn run() -> Result<()> {
             cfg.f16_all = a.f16_all;
             cfg.discard_value = match a.discard_value.as_str() {
                 "nan" | "NaN" => f32::NAN,
-                s => s.parse().map_err(|e| anyhow!("--discard-value {s:?}: {e}"))?,
+                s => s
+                    .parse()
+                    .map_err(|e| anyhow!("--discard-value {s:?}: {e}"))?,
             };
             for s in &a.samplers {
                 let (name, rest) = split_kv(s, "sampler")?;
@@ -184,7 +208,11 @@ fn run() -> Result<()> {
                     _ => (rest, Filter::Linear),
                 };
                 let image = npy::read(std::path::Path::new(path))?;
-                cfg.samplers.push(SamplerSpec { name: name.to_string(), image, filter });
+                cfg.samplers.push(SamplerSpec {
+                    name: name.to_string(),
+                    image,
+                    filter,
+                });
             }
             for u in &a.uniforms {
                 let (n, v) = split_kv(u, "uniform")?;
@@ -196,11 +224,27 @@ fn run() -> Result<()> {
             }
             if let Some(p) = &a.dump {
                 let d = interp::dump::dump_values(&lifted, &cfg, &a.dump_ids)?;
-                std::fs::write(p, serde_json::to_string_pretty(&interp::dump::dump_json(&d))?).with_context(|| format!("cannot write {}", p.display()))?;
+                std::fs::write(
+                    p,
+                    serde_json::to_string_pretty(&interp::dump::dump_json(&d))?,
+                )
+                .with_context(|| format!("cannot write {}", p.display()))?;
                 if !d.never_executed.is_empty() {
-                    eprintln!("{}: warning: ids {:?} were never executed on {}x{} (zero-filled)", a.spv.display(), d.never_executed, a.width, a.height);
+                    eprintln!(
+                        "{}: warning: ids {:?} were never executed on {}x{} (zero-filled)",
+                        a.spv.display(),
+                        d.never_executed,
+                        a.width,
+                        a.height
+                    );
                 }
-                eprintln!("{}: wrote {} values (last from pixel {:?}) to {}", a.spv.display(), d.values.len(), d.pixel, p.display());
+                eprintln!(
+                    "{}: wrote {} values (last from pixel {:?}) to {}",
+                    a.spv.display(),
+                    d.values.len(),
+                    d.pixel,
+                    p.display()
+                );
             }
             let t0 = std::time::Instant::now();
             let out = interp::evaluate(&lifted, &cfg)?;
@@ -216,7 +260,12 @@ fn run() -> Result<()> {
             if let (Some(p), Some(r)) = (&a.profile, &out.ranges) {
                 let text = serde_json::to_string(&shader_ir::analysis::ranges_json(r))?;
                 std::fs::write(p, text).with_context(|| format!("cannot write {}", p.display()))?;
-                eprintln!("{}: wrote ranges for {} float results to {}", a.spv.display(), r.len(), p.display());
+                eprintln!(
+                    "{}: wrote ranges for {} float results to {}",
+                    a.spv.display(),
+                    r.len(),
+                    p.display()
+                );
             }
             eprintln!(
                 "{}: {}x{} mode={:?} in {:.3}s; discarded={} dead_derivatives={}; wrote {}",
@@ -236,7 +285,12 @@ fn run() -> Result<()> {
 
 fn print_info(path: &std::path::Path, words: &[u32], l: &Lifted) {
     let h = l.module.header.as_ref();
-    println!("module: {} ({} words, bound {})", path.display(), words.len(), l.bound);
+    println!(
+        "module: {} ({} words, bound {})",
+        path.display(),
+        words.len(),
+        l.bound
+    );
     if let Some(h) = h {
         println!(
             "header: version {}.{} generator {:#x} schema {}",
@@ -247,7 +301,13 @@ fn print_info(path: &std::path::Path, words: &[u32], l: &Lifted) {
         );
     }
     for ep in &l.entry_points {
-        println!("entry point: {:?} {:?} (function %{}, {} interface ids)", ep.name, ep.model, ep.function, ep.interface.len());
+        println!(
+            "entry point: {:?} {:?} (function %{}, {} interface ids)",
+            ep.name,
+            ep.model,
+            ep.function,
+            ep.interface.len()
+        );
     }
     let mut n_inst = 0;
     for f in &l.module.functions {
@@ -267,8 +327,14 @@ fn print_info(path: &std::path::Path, words: &[u32], l: &Lifted) {
             f.id,
             f.name.as_deref().unwrap_or("?"),
             f.blocks.len(),
-            f.headers.values().filter(|h| h.continue_target.is_some()).count(),
-            f.headers.values().filter(|h| h.continue_target.is_none()).count()
+            f.headers
+                .values()
+                .filter(|h| h.continue_target.is_some())
+                .count(),
+            f.headers
+                .values()
+                .filter(|h| h.continue_target.is_none())
+                .count()
         );
     }
     println!("interface variables:");
@@ -300,13 +366,21 @@ fn print_info(path: &std::path::Path, words: &[u32], l: &Lifted) {
             l.type_name(v.pointee),
             attrs.join(" ")
         );
-        if matches!(v.storage, StorageClass::Uniform | StorageClass::PushConstant) {
+        if matches!(
+            v.storage,
+            StorageClass::Uniform | StorageClass::PushConstant
+        ) {
             if let Some(Type::Struct { members }) = l.types.get(&v.pointee) {
                 for (m, mty) in members.iter().enumerate() {
                     let name = l.member_name(v.pointee, m as u32).unwrap_or("?");
-                    let off = l.member_decoration_u32(v.pointee, m as u32, spirv::Decoration::Offset);
+                    let off =
+                        l.member_decoration_u32(v.pointee, m as u32, spirv::Decoration::Offset);
                     let stride = l.decoration_u32(*mty, spirv::Decoration::ArrayStride);
-                    let mstride = l.member_decoration_u32(v.pointee, m as u32, spirv::Decoration::MatrixStride);
+                    let mstride = l.member_decoration_u32(
+                        v.pointee,
+                        m as u32,
+                        spirv::Decoration::MatrixStride,
+                    );
                     let mut extra = String::new();
                     if let Some(s) = stride {
                         extra.push_str(&format!(" array_stride={s}"));
@@ -314,7 +388,13 @@ fn print_info(path: &std::path::Path, words: &[u32], l: &Lifted) {
                     if let Some(s) = mstride {
                         extra.push_str(&format!(" matrix_stride={s}"));
                     }
-                    if l.member_decorations.get(&(v.pointee, m as u32)).map_or(false, |d| d.iter().any(|x| x.decoration == spirv::Decoration::RelaxedPrecision)) {
+                    if l.member_decorations
+                        .get(&(v.pointee, m as u32))
+                        .is_some_and(|d| {
+                            d.iter()
+                                .any(|x| x.decoration == spirv::Decoration::RelaxedPrecision)
+                        })
+                    {
                         extra.push_str(" relaxed");
                     }
                     println!(
@@ -333,4 +413,3 @@ fn print_info(path: &std::path::Path, words: &[u32], l: &Lifted) {
         println!("  {n:>6} {name}");
     }
 }
-

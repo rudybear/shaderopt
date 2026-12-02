@@ -3,11 +3,21 @@
 //! `OpConstant`/`OpConstantComposite` in the global section (deduplicated). See
 //! [`super::consts`] for the precision and class rules.
 
-use super::consts::{self, fmt_cv, CV};
-use super::{describe, glsl_op, remove_defs, replace_uses, Class, EditOp, Opts};
-use crate::lift::Lifted;
-use spirv::Op;
 use std::collections::HashSet;
+
+use spirv::Op;
+
+use super::Class;
+use super::EditOp;
+use super::Opts;
+use super::consts::CV;
+use super::consts::fmt_cv;
+use super::consts::{self};
+use super::describe;
+use super::glsl_op;
+use super::remove_defs;
+use super::replace_uses;
+use crate::lift::Lifted;
 
 pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
     let mut total = 0;
@@ -36,7 +46,9 @@ fn round(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
     for f in &l.module.functions {
         for b in &f.blocks {
             for inst in &b.instructions {
-                let (Some(id), Some(ty)) = (inst.result_id, inst.result_type) else { continue };
+                let (Some(id), Some(ty)) = (inst.result_id, inst.result_type) else {
+                    continue;
+                };
                 if !opts.allows(id) {
                     continue;
                 }
@@ -45,7 +57,12 @@ fn round(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
                 if is_ext && glsl_op(l, inst).is_none() {
                     continue;
                 }
-                let ids: Vec<u32> = inst.operands.iter().skip(if is_ext { 2 } else { 0 }).filter_map(|o| o.id_ref_any()).collect();
+                let ids: Vec<u32> = inst
+                    .operands
+                    .iter()
+                    .skip(if is_ext { 2 } else { 0 })
+                    .filter_map(|o| o.id_ref_any())
+                    .collect();
                 if ids.is_empty() {
                     continue;
                 }
@@ -69,7 +86,9 @@ fn round(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
                 }
                 let args: Option<Vec<CV>> = ids.iter().map(|i| consts::read(l, *i)).collect();
                 let Some(args) = args else { continue };
-                let Some(folded) = consts::eval(l, inst, &args) else { continue };
+                let Some(folded) = consts::eval(l, inst, &args) else {
+                    continue;
+                };
                 if opts.exact_only && folded.class != Class::Exact {
                     continue;
                 }
@@ -94,13 +113,25 @@ fn round(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
             (fw, c.desc)
         } else {
             let v = c.value.as_ref().unwrap();
-            let Some(cid) = consts::intern(l, c.ty, v) else { continue };
-            let kind = if matches!(v, CV::Comp(_)) { "OpConstantComposite" } else { "OpConstant" };
+            let Some(cid) = consts::intern(l, c.ty, v) else {
+                continue;
+            };
+            let kind = if matches!(v, CV::Comp(_)) {
+                "OpConstantComposite"
+            } else {
+                "OpConstant"
+            };
             (cid, format!("{} -> {kind} {}", c.desc, fmt_cv(v)))
         };
         replace_uses(l, c.id, new_id);
         removed.insert(c.id);
-        ops.push(EditOp { pass: "fold", class: c.class, target: c.id, replaced_by: Some(new_id), detail });
+        ops.push(EditOp {
+            pass: "fold",
+            class: c.class,
+            target: c.id,
+            replaced_by: Some(new_id),
+            detail,
+        });
         n += 1;
     }
     remove_defs(l, &removed);

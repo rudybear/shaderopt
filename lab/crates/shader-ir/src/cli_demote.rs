@@ -5,12 +5,16 @@
 //!     [--group-converts]
 //! ```
 
-use anyhow::{Context, Result};
-use clap::Args;
-use shader_ir::lift::Lifted;
-use shader_ir::passes::{self, demote};
-use shader_ir::{bytes_from_words, read_spv};
 use std::path::PathBuf;
+
+use anyhow::Context;
+use anyhow::Result;
+use clap::Args;
+use shader_ir::bytes_from_words;
+use shader_ir::lift::Lifted;
+use shader_ir::passes::demote;
+use shader_ir::passes::{self};
+use shader_ir::read_spv;
 
 #[derive(Args)]
 pub struct DemoteArgs {
@@ -38,14 +42,20 @@ pub fn run(a: DemoteArgs) -> Result<()> {
     let mode: demote::DemoteMode = a.mode.parse()?;
     let bound_before = lifted.bound;
     let mut ops = Vec::new();
-    let report = demote::run(&mut lifted, &a.sites, mode, a.group_converts, &mut ops).with_context(|| format!("{}", a.spv.display()))?;
+    let report = demote::run(&mut lifted, &a.sites, mode, a.group_converts, &mut ops)
+        .with_context(|| format!("{}", a.spv.display()))?;
     let out_words = lifted.assemble();
-    passes::validate(&out_words).with_context(|| format!("{}: demoted module does not validate", a.spv.display()))?;
-    std::fs::write(&a.out, bytes_from_words(&out_words)).with_context(|| format!("cannot write {}", a.out.display()))?;
+    passes::validate(&out_words)
+        .with_context(|| format!("{}: demoted module does not validate", a.spv.display()))?;
+    std::fs::write(&a.out, bytes_from_words(&out_words))
+        .with_context(|| format!("cannot write {}", a.out.display()))?;
     if let Some(p) = &a.ops {
         let arr: Vec<serde_json::Value> = ops.iter().map(|o| o.to_json()).collect();
-        std::fs::write(p, serde_json::to_string_pretty(&serde_json::Value::Array(arr))?)
-            .with_context(|| format!("cannot write {}", p.display()))?;
+        std::fs::write(
+            p,
+            serde_json::to_string_pretty(&serde_json::Value::Array(arr))?,
+        )
+        .with_context(|| format!("cannot write {}", p.display()))?;
     }
     println!(
         "{}: demote {}: {} of {} sites demoted, {} ops, converts in {} / out {} / removed {}, bound {} -> {}; wrote {}",

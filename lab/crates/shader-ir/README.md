@@ -14,7 +14,7 @@ cargo test                     # needs the pinned glslang; tests skip (not fail)
 
 ### `lift` (src/lift.rs)
 
-`Lifted::load(words)` wraps `rspirv::dr::Module` (rspirv 0.12, the same pin as axiom-compute)
+`Lifted::load(words)` wraps `rspirv::dr::Module` (rspirv 0.13, using SPIR-V SDK 1.4.341 definitions)
 with side tables built from it:
 
 | table | contents |
@@ -296,8 +296,9 @@ shader-ir rewrite --spv in.spv --out out.spv --passes fold,dce,cse,ident,unroll,
 
 The passes edit `Lifted::module` in place (`reanalyze()` after each batch). Untouched
 instructions keep their result ids; new results take fresh ids above the old bound (the header
-bound is updated). The output is validated in-process with the `spirv-tools` crate; a failure is
-an error naming the diagnostic. Passes are applied in the listed order; the cleanup passes among
+bound is updated). The output is validated with spirv-val (`LAB_SPIRV_VAL`, else `spirv-val` on
+`PATH`; labtool sets `LAB_SPIRV_VAL` to the tool it resolved); a failure is an error naming the
+diagnostic. Passes are applied in the listed order; the cleanup passes among
 them (`fold,dce,cse,ident`) are repeated to a fixed point (<= 10 rounds) after every other pass
 and at the end. `--only-op ID` restricts every pass except `dce` to the target id (a result id;
 the header label for `unroll`; the header label, merge label or a phi id for `select`).

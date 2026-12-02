@@ -1,7 +1,7 @@
 [package]
 name = "shader-ir"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 description = "Lossless SPIR-V IR on rspirv plus a CPU interpreter for fragment shaders (shader lab M1)"
 publish = false
 
@@ -14,13 +14,12 @@ name = "shader-ir"
 path = "src/main.rs"
 
 [dependencies]
-rspirv = "0.12"
-spirv = "0.3"
+rspirv = "0.13"
+spirv = "0.4"
 half = "2"
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 rayon = "1"
-spirv-tools = "0.13"
 serde_json = "1"
 
 [profile.release]

@@ -4,12 +4,17 @@
 //! shader-ir hoist --spv in.spv --out out.spv --ops ops.json --plan plan.json [--min-ops 2]
 //! ```
 
-use anyhow::{Context, Result};
-use clap::Args;
-use shader_ir::lift::Lifted;
-use shader_ir::passes::{self, hoist, Opts};
-use shader_ir::{bytes_from_words, read_spv};
 use std::path::PathBuf;
+
+use anyhow::Context;
+use anyhow::Result;
+use clap::Args;
+use shader_ir::bytes_from_words;
+use shader_ir::lift::Lifted;
+use shader_ir::passes::Opts;
+use shader_ir::passes::hoist;
+use shader_ir::passes::{self};
+use shader_ir::read_spv;
 
 #[derive(Args)]
 pub struct HoistArgs {
@@ -34,18 +39,33 @@ pub fn run(a: HoistArgs) -> Result<()> {
     let before = passes::instruction_count(&lifted);
     let bound_before = lifted.bound;
     let mut ops = Vec::new();
-    let report = hoist::run(&mut lifted, &mut ops, a.min_ops).with_context(|| format!("{}: hoist", a.spv.display()))?;
-    let dce = if report.entries.is_empty() { 0 } else { passes::run_pass("dce", &mut lifted, &mut ops, &Opts::default())? };
+    let report = hoist::run(&mut lifted, &mut ops, a.min_ops)
+        .with_context(|| format!("{}: hoist", a.spv.display()))?;
+    let dce = if report.entries.is_empty() {
+        0
+    } else {
+        passes::run_pass("dce", &mut lifted, &mut ops, &Opts::default())?
+    };
     let out_words = lifted.assemble();
-    passes::validate(&out_words).with_context(|| format!("{}: hoisted module does not validate", a.spv.display()))?;
-    std::fs::write(&a.out, bytes_from_words(&out_words)).with_context(|| format!("cannot write {}", a.out.display()))?;
+    passes::validate(&out_words)
+        .with_context(|| format!("{}: hoisted module does not validate", a.spv.display()))?;
+    std::fs::write(&a.out, bytes_from_words(&out_words))
+        .with_context(|| format!("cannot write {}", a.out.display()))?;
     if let Some(p) = &a.ops {
         let arr: Vec<serde_json::Value> = ops.iter().map(|o| o.to_json()).collect();
-        std::fs::write(p, serde_json::to_string_pretty(&serde_json::Value::Array(arr))?).with_context(|| format!("cannot write {}", p.display()))?;
+        std::fs::write(
+            p,
+            serde_json::to_string_pretty(&serde_json::Value::Array(arr))?,
+        )
+        .with_context(|| format!("cannot write {}", p.display()))?;
     }
     if let Some(p) = &a.plan {
         let arr: Vec<serde_json::Value> = report.entries.iter().map(|e| e.to_json()).collect();
-        std::fs::write(p, serde_json::to_string_pretty(&serde_json::Value::Array(arr))?).with_context(|| format!("cannot write {}", p.display()))?;
+        std::fs::write(
+            p,
+            serde_json::to_string_pretty(&serde_json::Value::Array(arr))?,
+        )
+        .with_context(|| format!("cannot write {}", p.display()))?;
     }
     let after = passes::instruction_count(&lifted);
     match &report.block {
@@ -68,11 +88,28 @@ pub fn run(a: HoistArgs) -> Result<()> {
         ),
     }
     for e in &report.entries {
-        println!("  {:<8} {:<5} offset={:<4} id={:<5} ops={:<3} {} = {}", e.member, e.ty, e.offset, e.source_id, e.ops, e.depends_on.join(","), e.expr);
+        println!(
+            "  {:<8} {:<5} offset={:<4} id={:<5} ops={:<3} {} = {}",
+            e.member,
+            e.ty,
+            e.offset,
+            e.source_id,
+            e.ops,
+            e.depends_on.join(","),
+            e.expr
+        );
     }
     if !report.entries.is_empty() {
-        let ids: Vec<String> = report.entries.iter().map(|e| e.source_id.to_string()).collect();
-        println!("  values: shader-ir eval --spv {} --width 2 --height 2 ... --dump-ids {} --dump dump.json", a.spv.display(), ids.join(","));
+        let ids: Vec<String> = report
+            .entries
+            .iter()
+            .map(|e| e.source_id.to_string())
+            .collect();
+        println!(
+            "  values: shader-ir eval --spv {} --width 2 --height 2 ... --dump-ids {} --dump dump.json",
+            a.spv.display(),
+            ids.join(",")
+        );
     }
     Ok(())
 }

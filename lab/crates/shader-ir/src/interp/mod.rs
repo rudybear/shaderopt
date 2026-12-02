@@ -10,16 +10,28 @@ pub mod ext;
 pub mod image;
 pub mod value;
 
-use crate::lift::{ConstKind, Lifted, Type};
-use crate::npy::Image;
-use anyhow::{anyhow, bail, Context, Result};
-use rayon::prelude::*;
-use spirv::{BuiltIn, ExecutionModel, StorageClass};
 use std::collections::BTreeMap;
 
-pub use exec::{Invocation, Status};
-pub use image::{BoundImage, Filter};
-pub use value::{Mode, Ptr, Value};
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::anyhow;
+use anyhow::bail;
+pub use exec::Invocation;
+pub use exec::Status;
+pub use image::BoundImage;
+pub use image::Filter;
+use rayon::prelude::*;
+use spirv::BuiltIn;
+use spirv::ExecutionModel;
+use spirv::StorageClass;
+pub use value::Mode;
+pub use value::Ptr;
+pub use value::Value;
+
+use crate::lift::ConstKind;
+use crate::lift::Lifted;
+use crate::lift::Type;
+use crate::npy::Image;
 
 /// A sampler binding from the command line: `name=path.npy[:nearest]`.
 #[derive(Clone, Debug)]
@@ -90,7 +102,13 @@ pub struct RangeAcc {
 }
 
 impl RangeAcc {
-    pub const EMPTY: RangeAcc = RangeAcc { min: f64::INFINITY, max: f64::NEG_INFINITY, nan: 0, inf: 0, samples: 0 };
+    pub const EMPTY: RangeAcc = RangeAcc {
+        min: f64::INFINITY,
+        max: f64::NEG_INFINITY,
+        nan: 0,
+        inf: 0,
+        samples: 0,
+    };
 
     #[inline]
     pub fn record(&mut self, v: &Value) {
@@ -133,8 +151,16 @@ impl RangeAcc {
 
     pub fn to_range(&self) -> crate::analysis::Range {
         crate::analysis::Range {
-            min: if self.min.is_finite() { self.min } else { f64::NAN },
-            max: if self.max.is_finite() { self.max } else { f64::NAN },
+            min: if self.min.is_finite() {
+                self.min
+            } else {
+                f64::NAN
+            },
+            max: if self.max.is_finite() {
+                self.max
+            } else {
+                f64::NAN
+            },
             nan: self.nan,
             inf: self.inf,
             samples: self.samples,
@@ -208,13 +234,25 @@ impl<'a> Program<'a> {
     pub fn new(lifted: &'a Lifted, cfg: &EvalConfig) -> Result<Self> {
         let entry = lifted.entry()?;
         if entry.model != ExecutionModel::Fragment {
-            bail!("{}: entry point {:?} is {:?}, not Fragment", cfg.label, entry.name, entry.model);
+            bail!(
+                "{}: entry point {:?} is {:?}, not Fragment",
+                cfg.label,
+                entry.name,
+                entry.model
+            );
         }
-        let entry_fn = *lifted
-            .function_index
-            .get(&entry.function)
-            .ok_or_else(|| anyhow!("{}: entry point function %{} not found", cfg.label, entry.function))?;
-        let glsl_set = lifted.ext_inst_imports.iter().find(|(_, n)| n.as_str() == "GLSL.std.450").map(|(id, _)| *id);
+        let entry_fn = *lifted.function_index.get(&entry.function).ok_or_else(|| {
+            anyhow!(
+                "{}: entry point function %{} not found",
+                cfg.label,
+                entry.function
+            )
+        })?;
+        let glsl_set = lifted
+            .ext_inst_imports
+            .iter()
+            .find(|(_, n)| n.as_str() == "GLSL.std.450")
+            .map(|(id, _)| *id);
         let mut prog = Program {
             lifted,
             label: cfg.label.clone(),
@@ -234,17 +272,25 @@ impl<'a> Program<'a> {
             profile: cfg.profile,
         };
         for (id, ty) in &lifted.result_types {
-            if (*id as usize) < prog.float_ids.len() && crate::analysis::is_float_type(lifted, *ty) {
+            if (*id as usize) < prog.float_ids.len() && crate::analysis::is_float_type(lifted, *ty)
+            {
                 prog.float_ids[*id as usize] = true;
                 prog.f16_sites[*id as usize] = cfg.f16_all;
             }
         }
         for id in &cfg.f16_sites {
             if (*id as usize) >= prog.float_ids.len() {
-                bail!("{}: --f16-sites {id}: result id out of range (bound {})", cfg.label, lifted.bound);
+                bail!(
+                    "{}: --f16-sites {id}: result id out of range (bound {})",
+                    cfg.label,
+                    lifted.bound
+                );
             }
             if !prog.float_ids[*id as usize] {
-                bail!("{}: --f16-sites {id}: not a float-typed result id", cfg.label);
+                bail!(
+                    "{}: --f16-sites {id}: not a float-typed result id",
+                    cfg.label
+                );
             }
             prog.f16_sites[*id as usize] = true;
         }
@@ -260,7 +306,10 @@ impl<'a> Program<'a> {
         let mut uniform_members: Vec<String> = Vec::new();
         for var in &lifted.variables {
             let id = var.id;
-            prog.template_vals[id as usize] = Value::Ptr(Ptr { root: id, path: Vec::new() });
+            prog.template_vals[id as usize] = Value::Ptr(Ptr {
+                root: id,
+                path: Vec::new(),
+            });
             let name = var.name.clone().unwrap_or_else(|| format!("%{id}"));
             let init = match var.initializer {
                 Some(c) => prog.const_value(c)?,
@@ -273,14 +322,19 @@ impl<'a> Program<'a> {
                             BuiltIn::FragCoord => InputKind::FragCoord,
                             BuiltIn::FrontFacing => InputKind::Const(Value::Bool(true)),
                             BuiltIn::HelperInvocation => InputKind::Const(Value::Bool(false)),
-                            BuiltIn::SampleId | BuiltIn::Layer | BuiltIn::ViewportIndex | BuiltIn::PrimitiveId => {
-                                InputKind::Const(Value::I32(0))
-                            }
-                            other => bail!("{}: unsupported fragment input builtin {other:?} ({name})", cfg.label),
+                            BuiltIn::SampleId
+                            | BuiltIn::Layer
+                            | BuiltIn::ViewportIndex
+                            | BuiltIn::PrimitiveId => InputKind::Const(Value::I32(0)),
+                            other => bail!(
+                                "{}: unsupported fragment input builtin {other:?} ({name})",
+                                cfg.label
+                            ),
                         }
                     } else if var.location == Some(0) {
                         match lifted.ty(var.pointee)? {
-                            Type::Vector { elem, count: 2 } if matches!(lifted.ty(*elem)?, Type::Float { .. }) => {}
+                            Type::Vector { elem, count: 2 }
+                                if matches!(lifted.ty(*elem)?, Type::Float { .. }) => {}
                             _ => bail!(
                                 "{}: Location 0 input {name} is {}, but the fullscreen triangle delivers a vec2 uv",
                                 cfg.label,
@@ -290,9 +344,10 @@ impl<'a> Program<'a> {
                         InputKind::Uv
                     } else if let Some(i) = cfg.inputs.iter().position(|(n, _)| *n == name) {
                         used_inputs[i] = true;
-                        InputKind::Const(parse_value(lifted, var.pointee, &cfg.inputs[i].1).with_context(|| {
-                            format!("{}: --input {name}", cfg.label)
-                        })?)
+                        InputKind::Const(
+                            parse_value(lifted, var.pointee, &cfg.inputs[i].1)
+                                .with_context(|| format!("{}: --input {name}", cfg.label))?,
+                        )
                     } else {
                         bail!(
                             "{}: input {name} ({}, Location {:?}) has no value; the runner only provides Location 0 uv; pass --input {name}=<value>",
@@ -322,20 +377,29 @@ impl<'a> Program<'a> {
                     for (m, mty) in members.iter().enumerate() {
                         // Match by OpMemberName when present; `member<i>` and `offset<O>` are
                         // always accepted (glslang -g0 strips names).
-                        let mname = lifted.member_name(st, m as u32).map(|s| s.to_string()).unwrap_or_else(|| format!("member{m}"));
+                        let mname = lifted
+                            .member_name(st, m as u32)
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| format!("member{m}"));
                         let mkey = format!("member{m}");
-                        let okey = lifted.member_decoration_u32(st, m as u32, spirv::Decoration::Offset).map(|o| format!("offset{o}"));
+                        let okey = lifted
+                            .member_decoration_u32(st, m as u32, spirv::Decoration::Offset)
+                            .map(|o| format!("offset{o}"));
                         uniform_members.push(format!(
                             "{mname}: {} ({mkey}{})",
                             lifted.type_name(*mty),
                             okey.as_ref().map(|k| format!(", {k}")).unwrap_or_default()
                         ));
-                        match cfg.uniforms.iter().position(|(n, _)| *n == mname || *n == mkey || Some(n) == okey.as_ref()) {
+                        match cfg.uniforms.iter().position(|(n, _)| {
+                            *n == mname || *n == mkey || Some(n) == okey.as_ref()
+                        }) {
                             Some(i) => {
                                 used_uniforms[i] = true;
-                                vals.push(parse_value(lifted, *mty, &cfg.uniforms[i].1).with_context(|| {
-                                    format!("{}: --uniform {mname}", cfg.label)
-                                })?);
+                                vals.push(
+                                    parse_value(lifted, *mty, &cfg.uniforms[i].1).with_context(
+                                        || format!("{}: --uniform {mname}", cfg.label),
+                                    )?,
+                                );
                             }
                             None if mname.starts_with("pad") => {
                                 // Padding members are optional and zero-filled, matching the runner.
@@ -364,9 +428,16 @@ impl<'a> Program<'a> {
                             Type::SampledImage { image } => (true, *image),
                             _ => (false, var.pointee),
                         };
-                        if let Type::Image { dim, arrayed, ms, .. } = lifted.ty(image_ty)? {
+                        if let Type::Image {
+                            dim, arrayed, ms, ..
+                        } = lifted.ty(image_ty)?
+                        {
                             if *dim != spirv::Dim::Dim2D || *arrayed != 0 || *ms != 0 {
-                                bail!("{}: sampler {name} is {}; only non-arrayed, single-sampled 2D images are supported", cfg.label, lifted.type_name(var.pointee));
+                                bail!(
+                                    "{}: sampler {name} is {}; only non-arrayed, single-sampled 2D images are supported",
+                                    cfg.label,
+                                    lifted.type_name(var.pointee)
+                                );
                             }
                         }
                         // Match by OpName when present; `binding<B>` is always accepted
@@ -395,7 +466,10 @@ impl<'a> Program<'a> {
                         }
                     }
                     Type::Sampler => Value::Sampler,
-                    other => bail!("{}: unsupported UniformConstant variable {name} of type {other:?}", cfg.label),
+                    other => bail!(
+                        "{}: unsupported UniformConstant variable {name} of type {other:?}",
+                        cfg.label
+                    ),
                 },
                 StorageClass::Private => {
                     if init == Value::Undef {
@@ -404,7 +478,10 @@ impl<'a> Program<'a> {
                         init
                     }
                 }
-                other => bail!("{}: unsupported storage class {other:?} for global variable {name}", cfg.label),
+                other => bail!(
+                    "{}: unsupported storage class {other:?} for global variable {name}",
+                    cfg.label
+                ),
             };
             prog.template_mem[id as usize] = mem;
         }
@@ -413,7 +490,11 @@ impl<'a> Program<'a> {
                 bail!(
                     "{}: --uniform {n} does not name a uniform block member; members are: {}",
                     cfg.label,
-                    if uniform_members.is_empty() { "(none)".to_string() } else { uniform_members.join(", ") }
+                    if uniform_members.is_empty() {
+                        "(none)".to_string()
+                    } else {
+                        uniform_members.join(", ")
+                    }
                 );
             }
         }
@@ -427,11 +508,18 @@ impl<'a> Program<'a> {
                         format!(
                             "{} ({})",
                             v.name.clone().unwrap_or_else(|| format!("%{}", v.id)),
-                            v.binding.map(|b| format!("binding{b}")).unwrap_or("no binding".into())
+                            v.binding
+                                .map(|b| format!("binding{b}"))
+                                .unwrap_or("no binding".into())
                         )
                     })
                     .collect();
-                bail!("{}: --sampler {} does not name a sampler variable; samplers are: {}", cfg.label, s.name, names.join(", "));
+                bail!(
+                    "{}: --sampler {} does not name a sampler variable; samplers are: {}",
+                    cfg.label,
+                    s.name,
+                    names.join(", ")
+                );
             }
         }
         for (i, (n, _)) in cfg.inputs.iter().enumerate() {
@@ -440,7 +528,10 @@ impl<'a> Program<'a> {
             }
         }
         if prog.outputs.is_empty() {
-            bail!("{}: the shader has no Output variable with a Location", cfg.label);
+            bail!(
+                "{}: the shader has no Output variable with a Location",
+                cfg.label
+            );
         }
         Ok(prog)
     }
@@ -452,13 +543,24 @@ impl<'a> Program<'a> {
             Type::Void => Value::Undef,
             Type::Bool => Value::Bool(false),
             Type::Int { width: 32, signed } => value::mk_int(*signed, 0),
-            Type::Int { width, .. } => bail!("{}: unsupported {width}-bit integer type", self.label),
+            Type::Int { width, .. } => {
+                bail!("{}: unsupported {width}-bit integer type", self.label)
+            }
             Type::Float { .. } => Value::F(0.0),
             Type::Vector { elem, count } => Value::V(vec![self.zero(*elem)?; *count as usize]),
-            Type::Matrix { column, columns } => Value::V(vec![self.zero(*column)?; *columns as usize]),
-            Type::Array { elem, len } => Value::V(vec![self.zero(*elem)?; l.array_len(*len)? as usize]),
+            Type::Matrix { column, columns } => {
+                Value::V(vec![self.zero(*column)?; *columns as usize])
+            }
+            Type::Array { elem, len } => {
+                Value::V(vec![self.zero(*elem)?; l.array_len(*len)? as usize])
+            }
             Type::RuntimeArray { .. } => bail!("{}: runtime arrays are not supported", self.label),
-            Type::Struct { members } => Value::V(members.iter().map(|m| self.zero(*m)).collect::<Result<_>>()?),
+            Type::Struct { members } => Value::V(
+                members
+                    .iter()
+                    .map(|m| self.zero(*m))
+                    .collect::<Result<_>>()?,
+            ),
             Type::Pointer { .. } => Value::Undef,
             Type::Image { .. } => Value::Undef,
             Type::Sampler => Value::Sampler,
@@ -470,22 +572,38 @@ impl<'a> Program<'a> {
 
     pub fn const_value(&self, id: u32) -> Result<Value> {
         let l = self.lifted;
-        let c = l.constants.get(&id).ok_or_else(|| anyhow!("%{id} is not a constant"))?;
+        let c = l
+            .constants
+            .get(&id)
+            .ok_or_else(|| anyhow!("%{id} is not a constant"))?;
         Ok(match &c.kind {
             ConstKind::Bool(b) => Value::Bool(*b),
             ConstKind::Bits32(bits) => match l.ty(c.ty)? {
                 Type::Int { width: 32, signed } => value::mk_int(*signed, *bits),
                 Type::Float { width: 32 } => Value::F(f32::from_bits(*bits) as f64),
                 Type::Float { width: 16 } => Value::F(value::from_f16_bits(*bits as u16)),
-                other => bail!("{}: unsupported constant type {other:?} for %{id}", self.label),
+                other => bail!(
+                    "{}: unsupported constant type {other:?} for %{id}",
+                    self.label
+                ),
             },
             ConstKind::Bits64(bits) => match l.ty(c.ty)? {
                 Type::Float { width: 64 } => Value::F(f64::from_bits(*bits)),
-                other => bail!("{}: unsupported 64-bit constant type {other:?} for %{id}", self.label),
+                other => bail!(
+                    "{}: unsupported 64-bit constant type {other:?} for %{id}",
+                    self.label
+                ),
             },
-            ConstKind::Composite(ids) => Value::V(ids.iter().map(|i| self.const_value(*i)).collect::<Result<_>>()?),
+            ConstKind::Composite(ids) => Value::V(
+                ids.iter()
+                    .map(|i| self.const_value(*i))
+                    .collect::<Result<_>>()?,
+            ),
             ConstKind::Null | ConstKind::Undef => self.zero(c.ty)?,
-            ConstKind::SpecOp(op) => bail!("{}: OpSpecConstantOp {op:?} (%{id}) is not supported", self.label),
+            ConstKind::SpecOp(op) => bail!(
+                "{}: OpSpecConstantOp {op:?} (%{id}) is not supported",
+                self.label
+            ),
         })
     }
 
@@ -495,7 +613,9 @@ impl<'a> Program<'a> {
         Ok(match l.ty(ty)? {
             Type::Bool => Kind::Bool,
             Type::Int { width: 32, signed } => Kind::Int { signed: *signed },
-            Type::Int { width, .. } => bail!("{}: unsupported {width}-bit integer type", self.label),
+            Type::Int { width, .. } => {
+                bail!("{}: unsupported {width}-bit integer type", self.label)
+            }
             Type::Float { width } => Kind::Float { width: *width },
             Type::Vector { elem, .. } => self.scalar_kind(*elem)?,
             Type::Matrix { column, .. } => self.scalar_kind(*column)?,
@@ -506,7 +626,9 @@ impl<'a> Program<'a> {
     /// Float precision helper for a result type.
     pub fn fp(&self, ty: u32) -> Result<value::Fp> {
         match self.scalar_kind(ty)? {
-            Kind::Float { width } => Ok(value::Fp { prec: self.mode.prec(width) }),
+            Kind::Float { width } => Ok(value::Fp {
+                prec: self.mode.prec(width),
+            }),
             other => bail!("{}: expected a float type, got {other:?}", self.label),
         }
     }
@@ -524,20 +646,29 @@ pub enum Kind {
 /// declaration order (matrices column-major). Floats are rounded to the type's storage width.
 pub fn parse_value(lifted: &Lifted, ty: u32, text: &str) -> Result<Value> {
     let tokens: Vec<&str> = text
-        .split(|c: char| c == ',' || c == '[' || c == ']' || c == '(' || c == ')' || c.is_whitespace())
+        .split(|c: char| {
+            c == ',' || c == '[' || c == ']' || c == '(' || c == ')' || c.is_whitespace()
+        })
         .filter(|s| !s.is_empty())
         .collect();
     let mut it = tokens.iter();
     let v = fill(lifted, ty, &mut it)?;
     let rest: Vec<&&str> = it.collect();
     if !rest.is_empty() {
-        bail!("too many numbers for {}: {} left over", lifted.type_name(ty), rest.len());
+        bail!(
+            "too many numbers for {}: {} left over",
+            lifted.type_name(ty),
+            rest.len()
+        );
     }
     Ok(v)
 }
 
 fn fill(lifted: &Lifted, ty: u32, it: &mut std::slice::Iter<&str>) -> Result<Value> {
-    let mut next = || it.next().ok_or_else(|| anyhow!("not enough numbers for {}", lifted.type_name(ty)));
+    let mut next = || {
+        it.next()
+            .ok_or_else(|| anyhow!("not enough numbers for {}", lifted.type_name(ty)))
+    };
     Ok(match lifted.ty(ty)? {
         Type::Bool => {
             let t = next()?;
@@ -550,9 +681,15 @@ fn fill(lifted: &Lifted, ty: u32, it: &mut std::slice::Iter<&str>) -> Result<Val
         Type::Int { width: 32, signed } => {
             let t = next()?;
             if *signed {
-                Value::I32(t.parse::<i64>().map_err(|e| anyhow!("bad int {t:?}: {e}"))? as i32)
+                Value::I32(
+                    t.parse::<i64>()
+                        .map_err(|e| anyhow!("bad int {t:?}: {e}"))? as i32,
+                )
             } else {
-                Value::U32(t.parse::<i64>().map_err(|e| anyhow!("bad uint {t:?}: {e}"))? as u32)
+                Value::U32(
+                    t.parse::<i64>()
+                        .map_err(|e| anyhow!("bad uint {t:?}: {e}"))? as u32,
+                )
             }
         }
         Type::Int { width, .. } => bail!("unsupported {width}-bit integer uniform"),
@@ -565,13 +702,30 @@ fn fill(lifted: &Lifted, ty: u32, it: &mut std::slice::Iter<&str>) -> Result<Val
                 _ => x,
             })
         }
-        Type::Vector { elem, count } => Value::V((0..*count).map(|_| fill(lifted, *elem, it)).collect::<Result<_>>()?),
-        Type::Matrix { column, columns } => Value::V((0..*columns).map(|_| fill(lifted, *column, it)).collect::<Result<_>>()?),
+        Type::Vector { elem, count } => Value::V(
+            (0..*count)
+                .map(|_| fill(lifted, *elem, it))
+                .collect::<Result<_>>()?,
+        ),
+        Type::Matrix { column, columns } => Value::V(
+            (0..*columns)
+                .map(|_| fill(lifted, *column, it))
+                .collect::<Result<_>>()?,
+        ),
         Type::Array { elem, len } => {
             let n = lifted.array_len(*len)?;
-            Value::V((0..n).map(|_| fill(lifted, *elem, it)).collect::<Result<_>>()?)
+            Value::V(
+                (0..n)
+                    .map(|_| fill(lifted, *elem, it))
+                    .collect::<Result<_>>()?,
+            )
         }
-        Type::Struct { members } => Value::V(members.iter().map(|m| fill(lifted, *m, it)).collect::<Result<_>>()?),
+        Type::Struct { members } => Value::V(
+            members
+                .iter()
+                .map(|m| fill(lifted, *m, it))
+                .collect::<Result<_>>()?,
+        ),
         other => bail!("cannot parse a value of type {other:?}"),
     })
 }
@@ -599,7 +753,12 @@ pub(crate) enum PixelResult {
 }
 
 /// Runs the four lanes of one quad to completion.
-pub(crate) fn run_quad(lanes: &mut [Invocation<'_>; 4], x0: usize, y0: usize, dead_derivs: &mut usize) -> Result<[PixelResult; 4]> {
+pub(crate) fn run_quad(
+    lanes: &mut [Invocation<'_>; 4],
+    x0: usize,
+    y0: usize,
+    dead_derivs: &mut usize,
+) -> Result<[PixelResult; 4]> {
     let mut status: Vec<Status> = Vec::with_capacity(4);
     for (i, lane) in lanes.iter_mut().enumerate() {
         let (x, y) = (x0 + (i & 1), y0 + (i >> 1));
@@ -607,7 +766,9 @@ pub(crate) fn run_quad(lanes: &mut [Invocation<'_>; 4], x0: usize, y0: usize, de
         status.push(lane.run()?);
     }
     loop {
-        let pending: Vec<usize> = (0..4).filter(|&i| matches!(status[i], Status::Yield(_))).collect();
+        let pending: Vec<usize> = (0..4)
+            .filter(|&i| matches!(status[i], Status::Yield(_)))
+            .collect();
         if pending.is_empty() {
             break;
         }
@@ -672,8 +833,8 @@ pub fn evaluate(lifted: &Lifted, cfg: &EvalConfig) -> Result<EvalOutput> {
         bail!("{}: image size {w}x{h} is empty", cfg.label);
     }
     let n_out = prog.outputs.len();
-    let quad_rows = (h + 1) / 2;
-    let quad_cols = (w + 1) / 2;
+    let quad_rows = h.div_ceil(2);
+    let quad_cols = w.div_ceil(2);
     let stride = cfg.stride.max(1);
     struct RowPair {
         qy: usize,
@@ -687,7 +848,12 @@ pub fn evaluate(lifted: &Lifted, cfg: &EvalConfig) -> Result<EvalOutput> {
     let rows: Vec<RowPair> = qys
         .into_par_iter()
         .map(|qy| -> Result<RowPair> {
-            let mut lanes = [Invocation::new(&prog), Invocation::new(&prog), Invocation::new(&prog), Invocation::new(&prog)];
+            let mut lanes = [
+                Invocation::new(&prog),
+                Invocation::new(&prog),
+                Invocation::new(&prog),
+                Invocation::new(&prog),
+            ];
             let mut colors = vec![vec![[cfg.discard_value; 4]; 2 * w]; n_out];
             let mut discarded = 0;
             let mut dead_derivs = 0;
@@ -721,7 +887,13 @@ pub fn evaluate(lifted: &Lifted, cfg: &EvalConfig) -> Result<EvalOutput> {
                     }
                 }
             }
-            Ok(RowPair { qy, colors, discarded, dead_derivs, profile })
+            Ok(RowPair {
+                qy,
+                colors,
+                discarded,
+                dead_derivs,
+                profile,
+            })
         })
         .collect::<Result<_>>()?;
     let mut outputs = BTreeMap::new();
@@ -755,7 +927,13 @@ pub fn evaluate(lifted: &Lifted, cfg: &EvalConfig) -> Result<EvalOutput> {
                 acc.iter_mut().zip(p).for_each(|(a, b)| a.merge(b));
             }
         }
-        Some(acc.iter().enumerate().filter(|(_, a)| a.samples > 0).map(|(id, a)| (id as u32, a.to_range())).collect())
+        Some(
+            acc.iter()
+                .enumerate()
+                .filter(|(_, a)| a.samples > 0)
+                .map(|(id, a)| (id as u32, a.to_range()))
+                .collect(),
+        )
     } else {
         None
     };

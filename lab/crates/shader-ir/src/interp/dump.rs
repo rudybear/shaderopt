@@ -12,10 +12,18 @@
 //! member is then never read) is zero-filled and listed under `"_never_executed"`; an id that
 //! is not a scalar/vector/matrix value is an error naming the id.
 
-use super::{EvalConfig, Invocation, Program, Value};
-use crate::lift::{Lifted, Type};
-use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
+
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::bail;
+
+use super::EvalConfig;
+use super::Invocation;
+use super::Program;
+use super::Value;
+use crate::lift::Lifted;
+use crate::lift::Type;
 
 #[derive(Clone, Debug, Default)]
 pub struct Dump {
@@ -32,20 +40,37 @@ pub fn dump_values(lifted: &Lifted, cfg: &EvalConfig, ids: &[u32]) -> Result<Dum
     let prog = Program::new(lifted, cfg)?;
     for &id in ids {
         if id as usize >= prog.template_vals.len() {
-            bail!("{}: --dump-ids {id}: result id out of range (bound {})", cfg.label, lifted.bound);
+            bail!(
+                "{}: --dump-ids {id}: result id out of range (bound {})",
+                cfg.label,
+                lifted.bound
+            );
         }
-        let ty = lifted.result_types.get(&id).copied().or_else(|| lifted.constants.get(&id).map(|c| c.ty));
-        if ty.map_or(true, |t| leaf_count(lifted, t).is_none()) {
-            bail!("{}: --dump-ids {id}: not a scalar/vector/matrix result id", cfg.label);
+        let ty = lifted
+            .result_types
+            .get(&id)
+            .copied()
+            .or_else(|| lifted.constants.get(&id).map(|c| c.ty));
+        if ty.is_none_or(|t| leaf_count(lifted, t).is_none()) {
+            bail!(
+                "{}: --dump-ids {id}: not a scalar/vector/matrix result id",
+                cfg.label
+            );
         }
     }
-    let mut lanes = [Invocation::new(&prog), Invocation::new(&prog), Invocation::new(&prog), Invocation::new(&prog)];
+    let mut lanes = [
+        Invocation::new(&prog),
+        Invocation::new(&prog),
+        Invocation::new(&prog),
+        Invocation::new(&prog),
+    ];
     let mut dead = 0;
     let mut out = Dump::default();
     let (w, h) = (cfg.width.max(1), cfg.height.max(1));
     'quads: for y0 in (0..h).step_by(2) {
         for x0 in (0..w).step_by(2) {
-            super::run_quad(&mut lanes, x0, y0, &mut dead).with_context(|| format!("{}: at pixel ({x0}, {y0})", prog.label))?;
+            super::run_quad(&mut lanes, x0, y0, &mut dead)
+                .with_context(|| format!("{}: at pixel ({x0}, {y0})", prog.label))?;
             for lane in lanes.iter() {
                 for &id in ids {
                     if out.values.contains_key(&id) {
@@ -64,9 +89,14 @@ pub fn dump_values(lifted: &Lifted, cfg: &EvalConfig, ids: &[u32]) -> Result<Dum
         }
     }
     for &id in ids {
-        if !out.values.contains_key(&id) {
-            let ty = lifted.result_types.get(&id).copied().or_else(|| lifted.constants.get(&id).map(|c| c.ty)).unwrap();
-            out.values.insert(id, vec![0.0; leaf_count(lifted, ty).unwrap()]);
+        if let std::collections::btree_map::Entry::Vacant(e) = out.values.entry(id) {
+            let ty = lifted
+                .result_types
+                .get(&id)
+                .copied()
+                .or_else(|| lifted.constants.get(&id).map(|c| c.ty))
+                .unwrap();
+            e.insert(vec![0.0; leaf_count(lifted, ty).unwrap()]);
             out.never_executed.push(id);
         }
     }
@@ -103,10 +133,16 @@ fn leaves(v: &Value, out: &mut Vec<f64>) -> Result<()> {
 pub fn dump_json(d: &Dump) -> serde_json::Value {
     let mut m = serde_json::Map::new();
     for (id, comps) in &d.values {
-        m.insert(id.to_string(), serde_json::Value::Array(comps.iter().map(|x| serde_json::json!(x)).collect()));
+        m.insert(
+            id.to_string(),
+            serde_json::Value::Array(comps.iter().map(|x| serde_json::json!(x)).collect()),
+        );
     }
     if !d.never_executed.is_empty() {
-        m.insert("_never_executed".into(), serde_json::json!(d.never_executed));
+        m.insert(
+            "_never_executed".into(),
+            serde_json::json!(d.never_executed),
+        );
     }
     serde_json::Value::Object(m)
 }

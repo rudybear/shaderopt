@@ -4,10 +4,19 @@
 //! (Uniform, UniformConstant, PushConstant, Input); image operations and derivatives are left
 //! alone.
 
+use std::collections::HashMap;
+use std::collections::HashSet;
+
+use super::Class;
+use super::EditOp;
+use super::Opts;
 use super::cfg::Cfg;
-use super::{describe, is_cse_candidate, remove_defs, remove_metadata, replace_uses, Class, EditOp, Opts};
+use super::describe;
+use super::is_cse_candidate;
+use super::remove_defs;
+use super::remove_metadata;
+use super::replace_uses;
 use crate::lift::Lifted;
-use std::collections::{HashMap, HashSet};
 
 pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
     let mut total = 0;
@@ -58,7 +67,9 @@ fn round(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
                     let mut k = format!("{:?}|{:?}|", inst.class.opcode, inst.result_type);
                     for o in &inst.operands {
                         match o.id_ref_any() {
-                            Some(x) => k.push_str(&format!("%{} ", subst.get(&x).copied().unwrap_or(x))),
+                            Some(x) => {
+                                k.push_str(&format!("%{} ", subst.get(&x).copied().unwrap_or(x)))
+                            }
                             None => k.push_str(&format!("{o:?} ")),
                         }
                     }
@@ -88,7 +99,13 @@ fn round(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
     for (later, earlier, detail) in merges {
         replace_uses(l, later, earlier);
         removed.insert(later);
-        ops.push(EditOp { pass: "cse", class: Class::Exact, target: later, replaced_by: Some(earlier), detail });
+        ops.push(EditOp {
+            pass: "cse",
+            class: Class::Exact,
+            target: later,
+            replaced_by: Some(earlier),
+            detail,
+        });
     }
     remove_defs(l, &removed);
     remove_metadata(l, &removed);

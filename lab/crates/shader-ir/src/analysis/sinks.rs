@@ -21,10 +21,15 @@
 //! value was computed. Function parameters propagate to the arguments at every call site, and
 //! call results to the callee's `OpReturnValue` operands.
 
-use super::{cfg::successors, Body};
+use std::collections::HashMap;
+use std::collections::HashSet;
+
 use rspirv::dr::Operand;
-use spirv::{Op, StorageClass};
-use std::collections::{HashMap, HashSet};
+use spirv::Op;
+use spirv::StorageClass;
+
+use super::Body;
+use super::cfg::successors;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Sink {
@@ -83,7 +88,10 @@ fn may_kill(body: &Body<'_>) -> Vec<bool> {
     let n = l.functions.len();
     let mut mk = vec![false; n];
     for bi in &body.insts {
-        if matches!(bi.inst.class.opcode, Op::Kill | Op::TerminateInvocation | Op::DemoteToHelperInvocation) {
+        if matches!(
+            bi.inst.class.opcode,
+            Op::Kill | Op::TerminateInvocation | Op::DemoteToHelperInvocation
+        ) {
             mk[bi.fi] = true;
         }
     }
@@ -92,7 +100,7 @@ fn may_kill(body: &Body<'_>) -> Vec<bool> {
         for bi in &body.insts {
             if bi.inst.class.opcode == Op::FunctionCall && !mk[bi.fi] {
                 if let Some(Operand::IdRef(c)) = bi.inst.operands.first() {
-                    if l.function_index.get(c).map_or(false, |&ci| mk[ci]) {
+                    if l.function_index.get(c).is_some_and(|&ci| mk[ci]) {
                         mk[bi.fi] = true;
                         changed = true;
                     }
@@ -113,9 +121,17 @@ pub fn analyze(body: &Body<'_>) -> HashMap<u32, Marks> {
     let mut kill_blocks: Vec<Vec<usize>> = vec![Vec::new(); l.functions.len()];
     for bi in &body.insts {
         let op = bi.inst.class.opcode;
-        let kills = matches!(op, Op::Kill | Op::TerminateInvocation | Op::DemoteToHelperInvocation)
-            || (op == Op::FunctionCall
-                && bi.inst.operands.first().and_then(|o| o.id_ref_any()).and_then(|c| l.function_index.get(&c)).map_or(false, |&ci| mk[ci]));
+        let kills = matches!(
+            op,
+            Op::Kill | Op::TerminateInvocation | Op::DemoteToHelperInvocation
+        ) || (op == Op::FunctionCall
+            && bi
+                .inst
+                .operands
+                .first()
+                .and_then(|o| o.id_ref_any())
+                .and_then(|c| l.function_index.get(&c))
+                .is_some_and(|&ci| mk[ci]));
         if kills {
             if let Some(b) = bi.block {
                 if !kill_blocks[bi.fi].contains(&b) {
@@ -138,7 +154,11 @@ pub fn analyze(body: &Body<'_>) -> HashMap<u32, Marks> {
             let d = body.def(cur)?;
             match d.inst.class.opcode {
                 Op::Variable | Op::FunctionParameter => return Some(cur),
-                Op::AccessChain | Op::InBoundsAccessChain | Op::PtrAccessChain | Op::CopyObject | Op::CopyLogical => {
+                Op::AccessChain
+                | Op::InBoundsAccessChain
+                | Op::PtrAccessChain
+                | Op::CopyObject
+                | Op::CopyLogical => {
                     cur = d.inst.operands.first().and_then(|o| o.id_ref_any())?;
                 }
                 _ => return None,
@@ -167,7 +187,9 @@ pub fn analyze(body: &Body<'_>) -> HashMap<u32, Marks> {
             Op::FunctionCall => {
                 if let Some(&ci) = ops.first().and_then(|c| l.function_index.get(c)) {
                     for (pi, &a) in ops[1..].iter().enumerate() {
-                        let Some(&p) = l.functions[ci].params.get(pi) else { continue };
+                        let Some(&p) = l.functions[ci].params.get(pi) else {
+                            continue;
+                        };
                         if let Some(r) = root_or_param(a) {
                             param_to_roots.entry(p).or_default().push(r);
                             root_to_params.entry(r).or_default().push(p);
@@ -207,7 +229,10 @@ pub fn analyze(body: &Body<'_>) -> HashMap<u32, Marks> {
     let is_local_storage = |root: u32| {
         matches!(
             body.storage_of_var(root),
-            Some(StorageClass::Function) | Some(StorageClass::Private) | Some(StorageClass::Output) | Some(StorageClass::Workgroup)
+            Some(StorageClass::Function)
+                | Some(StorageClass::Private)
+                | Some(StorageClass::Output)
+                | Some(StorageClass::Workgroup)
         ) || body.op_of(root) == Some(Op::FunctionParameter)
     };
 
@@ -220,7 +245,11 @@ pub fn analyze(body: &Body<'_>) -> HashMap<u32, Marks> {
         if is_sample_like(op, name) {
             // Operand 0 is the image, 1 the coordinate, the rest image operands (bias, lod,
             // gradients, offset); for OpImageWrite operand 2 is the texel, not an address.
-            let end = if op == Op::ImageWrite { 2 } else { inst.operands.len() };
+            let end = if op == Op::ImageWrite {
+                2
+            } else {
+                inst.operands.len()
+            };
             for o in &inst.operands[1.min(end)..end] {
                 if let Some(id) = o.id_ref_any() {
                     work.push((id, Sink::Address));
@@ -251,13 +280,18 @@ pub fn analyze(body: &Body<'_>) -> HashMap<u32, Marks> {
                 }
             }
             Op::BranchConditional | Op::Switch => {
-                let Some(cond) = inst.operands.first().and_then(|o| o.id_ref_any()) else { continue };
+                let Some(cond) = inst.operands.first().and_then(|o| o.id_ref_any()) else {
+                    continue;
+                };
                 work.push((cond, Sink::Control));
                 let cfg = &body.cfgs[bi.fi];
                 let li = &l.functions[bi.fi].label_index;
                 let arms = successors(inst);
                 let targets: Vec<usize> = arms.iter().filter_map(|a| li.get(a).copied()).collect();
-                if targets.iter().any(|&t| kill_blocks[bi.fi].iter().any(|&k| cfg.dominates(t, k))) {
+                if targets
+                    .iter()
+                    .any(|&t| kill_blocks[bi.fi].iter().any(|&k| cfg.dominates(t, k)))
+                {
                     work.push((cond, Sink::Discard));
                 }
             }
@@ -287,7 +321,9 @@ pub fn analyze(body: &Body<'_>) -> HashMap<u32, Marks> {
         }
         match op {
             Op::Load => {
-                let Some(ptr) = inst.operands.first().and_then(|o| o.id_ref_any()) else { continue };
+                let Some(ptr) = inst.operands.first().and_then(|o| o.id_ref_any()) else {
+                    continue;
+                };
                 if let Some(root) = root_or_param(ptr) {
                     if is_local_storage(root) {
                         for v in var_sources(root) {
@@ -301,14 +337,25 @@ pub fn analyze(body: &Body<'_>) -> HashMap<u32, Marks> {
                     }
                 }
             }
-            Op::Variable | Op::Label | Op::SampledImage | Op::Image | Op::AccessChain | Op::InBoundsAccessChain | Op::PtrAccessChain => {}
+            Op::Variable
+            | Op::Label
+            | Op::SampledImage
+            | Op::Image
+            | Op::AccessChain
+            | Op::InBoundsAccessChain
+            | Op::PtrAccessChain => {}
             Op::FunctionParameter => {
                 for (_, a) in super::call_args_for_param(body, d.fi, id) {
                     work.push((a, s));
                 }
             }
             Op::FunctionCall => {
-                if let Some(&ci) = inst.operands.first().and_then(|o| o.id_ref_any()).and_then(|c| l.function_index.get(&c)) {
+                if let Some(&ci) = inst
+                    .operands
+                    .first()
+                    .and_then(|o| o.id_ref_any())
+                    .and_then(|c| l.function_index.get(&c))
+                {
                     for bi in &body.insts {
                         if bi.fi == ci && bi.inst.class.opcode == Op::ReturnValue {
                             if let Some(v) = bi.inst.operands.first().and_then(|o| o.id_ref_any()) {

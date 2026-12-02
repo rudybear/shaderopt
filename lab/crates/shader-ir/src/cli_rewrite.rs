@@ -5,12 +5,17 @@
 //!     --ops ops.json [--max-unroll 16] [--max-select-arm 32] [--only-op ID]
 //! ```
 
-use anyhow::{bail, Context, Result};
-use clap::Args;
-use shader_ir::lift::Lifted;
-use shader_ir::passes::{self, Opts};
-use shader_ir::{bytes_from_words, read_spv};
 use std::path::PathBuf;
+
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::bail;
+use clap::Args;
+use shader_ir::bytes_from_words;
+use shader_ir::lift::Lifted;
+use shader_ir::passes::Opts;
+use shader_ir::passes::{self};
+use shader_ir::read_spv;
 
 #[derive(Args)]
 pub struct RewriteArgs {
@@ -42,25 +47,47 @@ pub struct RewriteArgs {
 pub fn run(a: RewriteArgs) -> Result<()> {
     let words = read_spv(&a.spv)?;
     let mut lifted = Lifted::load(&words)?;
-    let passes: Vec<String> = a.passes.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    let passes: Vec<String> = a
+        .passes
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
     if passes.is_empty() {
-        bail!("--passes is empty; passes are {}", passes::ALL_PASSES.join(","));
+        bail!(
+            "--passes is empty; passes are {}",
+            passes::ALL_PASSES.join(",")
+        );
     }
-    let opts = Opts { max_unroll: a.max_unroll, max_select_arm: a.max_select_arm, only_op: a.only_op, exact_only: a.exact_only, ..Opts::default() };
+    let opts = Opts {
+        max_unroll: a.max_unroll,
+        max_select_arm: a.max_select_arm,
+        only_op: a.only_op,
+        exact_only: a.exact_only,
+        ..Opts::default()
+    };
     let before = passes::instruction_count(&lifted);
     let bound_before = lifted.bound;
     let mut ops = Vec::new();
     let counts = passes::run_pipeline(&mut lifted, &passes, &mut ops, &opts)?;
     let out_words = lifted.assemble();
-    passes::validate(&out_words).with_context(|| format!("{}: rewritten module does not validate", a.spv.display()))?;
-    std::fs::write(&a.out, bytes_from_words(&out_words)).with_context(|| format!("cannot write {}", a.out.display()))?;
+    passes::validate(&out_words)
+        .with_context(|| format!("{}: rewritten module does not validate", a.spv.display()))?;
+    std::fs::write(&a.out, bytes_from_words(&out_words))
+        .with_context(|| format!("cannot write {}", a.out.display()))?;
     if let Some(p) = &a.ops {
         let arr: Vec<serde_json::Value> = ops.iter().map(|o| o.to_json()).collect();
-        std::fs::write(p, serde_json::to_string_pretty(&serde_json::Value::Array(arr))?)
-            .with_context(|| format!("cannot write {}", p.display()))?;
+        std::fs::write(
+            p,
+            serde_json::to_string_pretty(&serde_json::Value::Array(arr))?,
+        )
+        .with_context(|| format!("cannot write {}", p.display()))?;
     }
     let after = passes::instruction_count(&lifted);
-    let exact = ops.iter().filter(|o| o.class == passes::Class::Exact).count();
+    let exact = ops
+        .iter()
+        .filter(|o| o.class == passes::Class::Exact)
+        .count();
     println!(
         "{}: instructions {before} -> {after}, bound {bound_before} -> {}, {} ops ({exact} exact, {} ulp); wrote {}",
         a.spv.display(),

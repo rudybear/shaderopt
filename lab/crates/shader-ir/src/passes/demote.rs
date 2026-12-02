@@ -41,13 +41,40 @@
 //! never produces such pairs (an operand that is itself listed is used directly), they arise
 //! when demotion is applied incrementally to an already demoted module.
 
-use super::consts::{self, CV};
-use super::{def_inst, describe, float_width, fresh_id, glsl_op, id_op, inst_at, pointer_root, real_uses, remove_defs, replace_uses, vector_shape, Class, EditOp};
-use crate::lift::{ConstKind, Lifted, Site, Type};
-use anyhow::{anyhow, bail, Result};
-use rspirv::dr::{Instruction, Operand};
-use spirv::{Capability, Decoration, GLOp, Op, StorageClass};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::collections::HashSet;
+
+use anyhow::Result;
+use anyhow::anyhow;
+use anyhow::bail;
+use rspirv::dr::Instruction;
+use rspirv::dr::Operand;
+use spirv::Capability;
+use spirv::Decoration;
+use spirv::GlslStd450Op;
+use spirv::Op;
+use spirv::StorageClass;
+
+use super::Class;
+use super::EditOp;
+use super::consts::CV;
+use super::consts::{self};
+use super::def_inst;
+use super::describe;
+use super::float_width;
+use super::fresh_id;
+use super::glsl_op;
+use super::id_op;
+use super::inst_at;
+use super::pointer_root;
+use super::real_uses;
+use super::remove_defs;
+use super::replace_uses;
+use super::vector_shape;
+use crate::lift::ConstKind;
+use crate::lift::Lifted;
+use crate::lift::Site;
+use crate::lift::Type;
 
 /// `--mode relaxed | f16`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,7 +111,13 @@ pub struct Report {
 
 /// Demotes `sites` in place; records one [`EditOp`] per demoted instruction (and one per
 /// removed conversion pair). Errors list every offending id.
-pub fn run(l: &mut Lifted, sites: &[u32], mode: DemoteMode, group: bool, ops: &mut Vec<EditOp>) -> Result<Report> {
+pub fn run(
+    l: &mut Lifted,
+    sites: &[u32],
+    mode: DemoteMode,
+    group: bool,
+    ops: &mut Vec<EditOp>,
+) -> Result<Report> {
     check_sites(l, sites)?;
     match mode {
         DemoteMode::Relaxed => run_relaxed(l, sites, ops),
@@ -107,32 +140,52 @@ fn is_comparison(op: Op) -> bool {
     use Op::*;
     matches!(
         op,
-        FOrdEqual | FUnordEqual | FOrdNotEqual | FUnordNotEqual | FOrdLessThan | FUnordLessThan | FOrdGreaterThan
-            | FUnordGreaterThan | FOrdLessThanEqual | FUnordLessThanEqual | FOrdGreaterThanEqual | FUnordGreaterThanEqual
+        FOrdEqual
+            | FUnordEqual
+            | FOrdNotEqual
+            | FUnordNotEqual
+            | FOrdLessThan
+            | FUnordLessThan
+            | FOrdGreaterThan
+            | FUnordGreaterThan
+            | FOrdLessThanEqual
+            | FUnordLessThanEqual
+            | FOrdGreaterThanEqual
+            | FUnordGreaterThanEqual
     )
 }
 
 fn type_reason(l: &Lifted, id: u32) -> Option<String> {
     if let Some(inst) = def_inst(l, id) {
         if is_comparison(inst.class.opcode) {
-            return Some(format!("is Op{}: comparisons feed control flow and keep their f32 operands (bool result)", inst.class.opname));
+            return Some(format!(
+                "is Op{}: comparisons feed control flow and keep their f32 operands (bool result)",
+                inst.class.opname
+            ));
         }
     }
     match l.result_types.get(&id) {
         None => Some(if l.defs.contains_key(&id) {
-            let what = def_inst(l, id).map(|i| format!("Op{}", i.class.opname)).unwrap_or_else(|| "a label or parameter".into());
+            let what = def_inst(l, id)
+                .map(|i| format!("Op{}", i.class.opname))
+                .unwrap_or_else(|| "a label or parameter".into());
             format!("has no value type ({what})")
         } else {
             format!("does not exist (bound {})", l.bound)
         }),
-        Some(&ty) if !is_f32_value(l, ty) => Some(format!("is not f32-typed ({})", l.type_name(ty))),
+        Some(&ty) if !is_f32_value(l, ty) => {
+            Some(format!("is not f32-typed ({})", l.type_name(ty)))
+        }
         _ => None,
     }
 }
 
 /// Every id must exist and be an f32 scalar/vector result; the error lists all offenders.
 pub fn check_sites(l: &Lifted, sites: &[u32]) -> Result<()> {
-    let bad: Vec<String> = sites.iter().filter_map(|&id| type_reason(l, id).map(|r| format!("%{id} {r}"))).collect();
+    let bad: Vec<String> = sites
+        .iter()
+        .filter_map(|&id| type_reason(l, id).map(|r| format!("%{id} {r}")))
+        .collect();
     if !bad.is_empty() {
         bail!("--sites: {}", bad.join("; "));
     }
@@ -153,8 +206,22 @@ fn run_relaxed(l: &mut Lifted, sites: &[u32], ops: &mut Vec<EditOp>) -> Result<R
             continue;
         }
         let what = def_inst(l, id).map(|i| describe(l, i)).unwrap_or_default();
-        l.module.annotations.push(Instruction::new(Op::Decorate, None, None, vec![Operand::IdRef(id), Operand::Decoration(Decoration::RelaxedPrecision)]));
-        ops.push(EditOp { pass: "demote_relaxed", class: Class::Lossy, target: id, replaced_by: Some(id), detail: format!("OpDecorate %{id} RelaxedPrecision ({what})") });
+        l.module.annotations.push(Instruction::new(
+            Op::Decorate,
+            None,
+            None,
+            vec![
+                Operand::IdRef(id),
+                Operand::Decoration(Decoration::RelaxedPrecision),
+            ],
+        ));
+        ops.push(EditOp {
+            pass: "demote_relaxed",
+            class: Class::Lossy,
+            target: id,
+            replaced_by: Some(id),
+            detail: format!("OpDecorate %{id} RelaxedPrecision ({what})"),
+        });
         report.demoted += 1;
     }
     l.reanalyze()?;
@@ -163,18 +230,59 @@ fn run_relaxed(l: &mut Lifted, sites: &[u32], ops: &mut Vec<EditOp>) -> Result<R
 
 // ---- f16: kind checks ---------------------------------------------------------------------
 
-const GLSL_F16_OK: &[GLOp] = &[
-    GLOp::Round, GLOp::RoundEven, GLOp::Trunc, GLOp::FAbs, GLOp::FSign, GLOp::Floor, GLOp::Ceil, GLOp::Fract,
-    GLOp::Radians, GLOp::Degrees, GLOp::Sin, GLOp::Cos, GLOp::Tan, GLOp::Asin, GLOp::Acos, GLOp::Atan, GLOp::Sinh,
-    GLOp::Cosh, GLOp::Tanh, GLOp::Asinh, GLOp::Acosh, GLOp::Atanh, GLOp::Atan2, GLOp::Pow, GLOp::Exp, GLOp::Log,
-    GLOp::Exp2, GLOp::Log2, GLOp::Sqrt, GLOp::InverseSqrt, GLOp::FMin, GLOp::FMax, GLOp::FClamp, GLOp::FMix,
-    GLOp::Step, GLOp::SmoothStep, GLOp::Fma, GLOp::Length, GLOp::Distance, GLOp::Cross, GLOp::Normalize,
-    GLOp::FaceForward, GLOp::Reflect, GLOp::Refract, GLOp::NMin, GLOp::NMax, GLOp::NClamp,
+const GLSL_F16_OK: &[GlslStd450Op] = &[
+    GlslStd450Op::Round,
+    GlslStd450Op::RoundEven,
+    GlslStd450Op::Trunc,
+    GlslStd450Op::FAbs,
+    GlslStd450Op::FSign,
+    GlslStd450Op::Floor,
+    GlslStd450Op::Ceil,
+    GlslStd450Op::Fract,
+    GlslStd450Op::Radians,
+    GlslStd450Op::Degrees,
+    GlslStd450Op::Sin,
+    GlslStd450Op::Cos,
+    GlslStd450Op::Tan,
+    GlslStd450Op::Asin,
+    GlslStd450Op::Acos,
+    GlslStd450Op::Atan,
+    GlslStd450Op::Sinh,
+    GlslStd450Op::Cosh,
+    GlslStd450Op::Tanh,
+    GlslStd450Op::Asinh,
+    GlslStd450Op::Acosh,
+    GlslStd450Op::Atanh,
+    GlslStd450Op::Atan2,
+    GlslStd450Op::Pow,
+    GlslStd450Op::Exp,
+    GlslStd450Op::Log,
+    GlslStd450Op::Exp2,
+    GlslStd450Op::Log2,
+    GlslStd450Op::Sqrt,
+    GlslStd450Op::InverseSqrt,
+    GlslStd450Op::FMin,
+    GlslStd450Op::FMax,
+    GlslStd450Op::FClamp,
+    GlslStd450Op::FMix,
+    GlslStd450Op::Step,
+    GlslStd450Op::SmoothStep,
+    GlslStd450Op::Fma,
+    GlslStd450Op::Length,
+    GlslStd450Op::Distance,
+    GlslStd450Op::Cross,
+    GlslStd450Op::Normalize,
+    GlslStd450Op::FaceForward,
+    GlslStd450Op::Reflect,
+    GlslStd450Op::Refract,
+    GlslStd450Op::NMin,
+    GlslStd450Op::NMax,
+    GlslStd450Op::NClamp,
 ];
 
 /// True when a listed id is an `OpFConvert`: skipped, not an error.
 pub fn is_skip(l: &Lifted, id: u32) -> bool {
-    def_inst(l, id).map_or(false, |i| i.class.opcode == Op::FConvert)
+    def_inst(l, id).is_some_and(|i| i.class.opcode == Op::FConvert)
 }
 
 fn var_name(l: &Lifted, var: u32) -> String {
@@ -196,32 +304,60 @@ pub fn reject_reason(l: &Lifted, id: u32, set: &HashSet<u32>) -> Option<String> 
     let op = inst.class.opcode;
     let name = format!("Op{}", inst.class.opname);
     if is_comparison(op) {
-        return Some(format!("{name}: comparisons feed control flow and keep their f32 operands"));
+        return Some(format!(
+            "{name}: comparisons feed control flow and keep their f32 operands"
+        ));
     }
     match op {
-        ImageSampleImplicitLod | ImageSampleExplicitLod | ImageSampleDrefImplicitLod | ImageSampleDrefExplicitLod
-        | ImageSampleProjImplicitLod | ImageSampleProjExplicitLod | ImageSampleProjDrefImplicitLod
-        | ImageSampleProjDrefExplicitLod | ImageFetch | ImageGather | ImageDrefGather | ImageRead | ImageQueryLod
-        | ImageQuerySize | ImageQuerySizeLod | SampledImage | Image => {
-            return Some(format!("{name}: image ops keep their f32 result (interface type)"));
+        ImageSampleImplicitLod
+        | ImageSampleExplicitLod
+        | ImageSampleDrefImplicitLod
+        | ImageSampleDrefExplicitLod
+        | ImageSampleProjImplicitLod
+        | ImageSampleProjExplicitLod
+        | ImageSampleProjDrefImplicitLod
+        | ImageSampleProjDrefExplicitLod
+        | ImageFetch
+        | ImageGather
+        | ImageDrefGather
+        | ImageRead
+        | ImageQueryLod
+        | ImageQuerySize
+        | ImageQuerySizeLod
+        | SampledImage
+        | Image => {
+            return Some(format!(
+                "{name}: image ops keep their f32 result (interface type)"
+            ));
         }
-        DPdx | DPdy | Fwidth | DPdxFine | DPdyFine | FwidthFine | DPdxCoarse | DPdyCoarse | FwidthCoarse => {
+        DPdx | DPdy | Fwidth | DPdxFine | DPdyFine | FwidthFine | DPdxCoarse | DPdyCoarse
+        | FwidthCoarse => {
             return Some(format!("{name}: derivatives are not demoted"));
         }
-        MatrixTimesScalar | VectorTimesMatrix | MatrixTimesVector | MatrixTimesMatrix | OuterProduct | Transpose => {
+        MatrixTimesScalar | VectorTimesMatrix | MatrixTimesVector | MatrixTimesMatrix
+        | OuterProduct | Transpose => {
             return Some(format!("{name}: matrix ops are not demoted"));
         }
-        FunctionCall => return Some(format!("{name}: call results keep the callee's f32 signature")),
+        FunctionCall => {
+            return Some(format!(
+                "{name}: call results keep the callee's f32 signature"
+            ));
+        }
         FConvert => return Some(format!("{name}: already a conversion")),
         Load => return load_reason(l, inst, set),
         ExtInst => match glsl_op(l, inst) {
             Some(g) if GLSL_F16_OK.contains(&g) => {}
-            Some(g) => return Some(format!("GLSL.std.450 {g:?}: mixed-signature or non-float instruction is not demoted")),
+            Some(g) => {
+                return Some(format!(
+                    "GLSL.std.450 {g:?}: mixed-signature or non-float instruction is not demoted"
+                ));
+            }
             None => return Some("OpExtInst of a set other than GLSL.std.450".into()),
         },
-        FAdd | FSub | FMul | FDiv | FRem | FMod | FNegate | Dot | VectorTimesScalar | CompositeConstruct | CompositeExtract
-        | CompositeInsert | VectorShuffle | VectorExtractDynamic | VectorInsertDynamic | Select | Phi | CopyObject
-        | ConvertSToF | ConvertUToF => {}
+        FAdd | FSub | FMul | FDiv | FRem | FMod | FNegate | Dot | VectorTimesScalar
+        | CompositeConstruct | CompositeExtract | CompositeInsert | VectorShuffle
+        | VectorExtractDynamic | VectorInsertDynamic | Select | Phi | CopyObject | ConvertSToF
+        | ConvertUToF => {}
         _ => return Some(format!("{name}: not a demotable instruction kind")),
     }
     operand_reason(l, inst, set)
@@ -235,16 +371,25 @@ fn operand_reason(l: &Lifted, inst: &Instruction, set: &HashSet<u32>) -> Option<
         if set.contains(&x) {
             continue;
         }
-        let Some(&t) = l.result_types.get(&x) else { continue };
+        let Some(&t) = l.result_types.get(&x) else {
+            continue;
+        };
         if is_f32_value(l, t) {
             if l.constants.contains_key(&x) && consts::read(l, x).is_none() {
-                return Some(format!("operand %{x} is a specialization constant or undef"));
+                return Some(format!(
+                    "operand %{x} is a specialization constant or undef"
+                ));
             }
             continue;
         }
         match vector_shape(l, t).and_then(|(e, _)| l.types.get(&e)) {
             Some(Type::Bool) | Some(Type::Int { .. }) | Some(Type::Float { width: 16 }) => {}
-            _ => return Some(format!("operand %{x} has type {}: only f32/f16/bool/int scalars and vectors are demotable", l.type_name(t))),
+            _ => {
+                return Some(format!(
+                    "operand %{x} has type {}: only f32/f16/bool/int scalars and vectors are demotable",
+                    l.type_name(t)
+                ));
+            }
         }
     }
     None
@@ -254,16 +399,24 @@ fn load_reason(l: &Lifted, inst: &Instruction, set: &HashSet<u32>) -> Option<Str
     let ptr = id_op(inst, 0)?;
     let Some((var, storage)) = pointer_root(l, ptr) else {
         return Some(if matches!(l.defs.get(&ptr), Some(Site::Parameter(..))) {
-            format!("OpLoad through the pointer parameter %{ptr}: function signatures keep their f32 types")
+            format!(
+                "OpLoad through the pointer parameter %{ptr}: function signatures keep their f32 types"
+            )
         } else {
             format!("OpLoad through %{ptr}, which is not rooted in a variable")
         });
     };
     if storage != StorageClass::Function {
-        return Some(format!("OpLoad of a {storage:?} variable {}: interface types must not change", var_name(l, var)));
+        return Some(format!(
+            "OpLoad of a {storage:?} variable {}: interface types must not change",
+            var_name(l, var)
+        ));
     }
     if ptr != var {
-        return Some(format!("OpLoad through an access chain into {}: only whole-variable loads are demotable", var_name(l, var)));
+        return Some(format!(
+            "OpLoad through an access chain into {}: only whole-variable loads are demotable",
+            var_name(l, var)
+        ));
     }
     let mut unlisted = Vec::new();
     for s in real_uses(l, var) {
@@ -282,16 +435,23 @@ fn load_reason(l: &Lifted, inst: &Instruction, set: &HashSet<u32>) -> Option<Str
                     "variable {} is also used by Op{}: only whole-variable loads and stores are demotable",
                     var_name(l, var),
                     u.class.opname
-                ))
+                ));
             }
         }
     }
     if !unlisted.is_empty() {
-        return Some(format!("variable {}: loads {} are not listed; list every load of a variable or none", var_name(l, var), unlisted.join(", ")));
+        return Some(format!(
+            "variable {}: loads {} are not listed; list every load of a variable or none",
+            var_name(l, var),
+            unlisted.join(", ")
+        ));
     }
     if let Some(init) = def_inst(l, var).and_then(|v| id_op(v, 1)) {
         if consts::read(l, init).is_none() {
-            return Some(format!("variable {} has a non-constant initializer %{init}", var_name(l, var)));
+            return Some(format!(
+                "variable {} has a non-constant initializer %{init}",
+                var_name(l, var)
+            ));
         }
     }
     None
@@ -348,11 +508,19 @@ struct F16 {
 
 impl F16 {
     fn scan(l: &Lifted) -> Self {
-        let mut t = F16 { scalar: None, vectors: HashMap::new(), pointers: HashMap::new(), scalars: HashMap::new(), composites: HashMap::new() };
+        let mut t = F16 {
+            scalar: None,
+            vectors: HashMap::new(),
+            pointers: HashMap::new(),
+            scalars: HashMap::new(),
+            composites: HashMap::new(),
+        };
         // First (lowest id) f16 scalar type wins; rspirv keeps declaration order in the
         // module, so pick the earliest declared one.
         for inst in &l.module.types_global_values {
-            if inst.class.opcode == Op::TypeFloat && inst.operands.first() == Some(&Operand::LiteralBit32(16)) {
+            if inst.class.opcode == Op::TypeFloat
+                && inst.operands.first() == Some(&Operand::LiteralBit32(16))
+            {
                 t.scalar = inst.result_id;
                 break;
             }
@@ -363,14 +531,18 @@ impl F16 {
             let Some(id) = inst.result_id else { continue };
             match inst.class.opcode {
                 Op::TypeVector => {
-                    if let (Some(e), Some(Operand::LiteralBit32(n))) = (id_op(inst, 0), inst.operands.get(1)) {
+                    if let (Some(e), Some(Operand::LiteralBit32(n))) =
+                        (id_op(inst, 0), inst.operands.get(1))
+                    {
                         if e == s && !t.vectors.contains_key(n) {
                             t.vectors.insert(*n, id);
                         }
                     }
                 }
                 Op::TypePointer => {
-                    if let (Some(Operand::StorageClass(StorageClass::Function)), Some(p)) = (inst.operands.first(), id_op(inst, 1)) {
+                    if let (Some(Operand::StorageClass(StorageClass::Function)), Some(p)) =
+                        (inst.operands.first(), id_op(inst, 1))
+                    {
                         t.pointers.entry(p).or_insert(id);
                     }
                 }
@@ -399,7 +571,12 @@ impl F16 {
             return s;
         }
         let id = fresh_id(l);
-        l.module.types_global_values.push(Instruction::new(Op::TypeFloat, None, Some(id), vec![Operand::LiteralBit32(16)]));
+        l.module.types_global_values.push(Instruction::new(
+            Op::TypeFloat,
+            None,
+            Some(id),
+            vec![Operand::LiteralBit32(16)],
+        ));
         self.scalar = Some(id);
         self.vectors.insert(1, id);
         id
@@ -413,7 +590,12 @@ impl F16 {
             return *v;
         }
         let id = fresh_id(l);
-        l.module.types_global_values.push(Instruction::new(Op::TypeVector, None, Some(id), vec![Operand::IdRef(s), Operand::LiteralBit32(n)]));
+        l.module.types_global_values.push(Instruction::new(
+            Op::TypeVector,
+            None,
+            Some(id),
+            vec![Operand::IdRef(s), Operand::LiteralBit32(n)],
+        ));
         self.vectors.insert(n, id);
         id
     }
@@ -423,7 +605,15 @@ impl F16 {
             return *p;
         }
         let id = fresh_id(l);
-        l.module.types_global_values.push(Instruction::new(Op::TypePointer, None, Some(id), vec![Operand::StorageClass(StorageClass::Function), Operand::IdRef(pointee)]));
+        l.module.types_global_values.push(Instruction::new(
+            Op::TypePointer,
+            None,
+            Some(id),
+            vec![
+                Operand::StorageClass(StorageClass::Function),
+                Operand::IdRef(pointee),
+            ],
+        ));
         self.pointers.insert(pointee, id);
         id
     }
@@ -435,7 +625,12 @@ impl F16 {
         }
         let s = self.scalar(l);
         let id = fresh_id(l);
-        l.module.types_global_values.push(Instruction::new(Op::Constant, Some(s), Some(id), vec![Operand::LiteralBit32(bits as u32)]));
+        l.module.types_global_values.push(Instruction::new(
+            Op::Constant,
+            Some(s),
+            Some(id),
+            vec![Operand::LiteralBit32(bits as u32)],
+        ));
         self.scalars.insert(bits, id);
         id
     }
@@ -443,7 +638,11 @@ impl F16 {
     /// The f16 constant with the value of the f32 constant `c` (RNE per component).
     fn constant(&mut self, l: &mut Lifted, c: u32) -> Result<u32> {
         let cv = consts::read(l, c).ok_or_else(|| anyhow!("%{c} is not a readable constant"))?;
-        let ty = l.constants.get(&c).map(|k| k.ty).ok_or_else(|| anyhow!("%{c} is not a constant"))?;
+        let ty = l
+            .constants
+            .get(&c)
+            .map(|k| k.ty)
+            .ok_or_else(|| anyhow!("%{c} is not a constant"))?;
         match cv {
             CV::F32(x) => Ok(self.scalar_const(l, x)),
             CV::Comp(items) => {
@@ -459,7 +658,12 @@ impl F16 {
                     return Ok(*id);
                 }
                 let id = fresh_id(l);
-                l.module.types_global_values.push(Instruction::new(Op::ConstantComposite, Some(vty), Some(id), ids.iter().map(|i| Operand::IdRef(*i)).collect()));
+                l.module.types_global_values.push(Instruction::new(
+                    Op::ConstantComposite,
+                    Some(vty),
+                    Some(id),
+                    ids.iter().map(|i| Operand::IdRef(*i)).collect(),
+                ));
                 self.composites.insert((vty, ids), id);
                 Ok(id)
             }
@@ -499,7 +703,11 @@ fn run_f16(l: &mut Lifted, sites: &[u32], ops: &mut Vec<EditOp>) -> Result<Repor
         }
     }
     if !errors.is_empty() {
-        bail!("demote f16: {} site(s) rejected:\n  {}", errors.len(), errors.join("\n  "));
+        bail!(
+            "demote f16: {} site(s) rejected:\n  {}",
+            errors.len(),
+            errors.join("\n  ")
+        );
     }
     if set.is_empty() {
         return Ok(report);
@@ -518,9 +726,9 @@ fn run_f16(l: &mut Lifted, sites: &[u32], ops: &mut Vec<EditOp>) -> Result<Repor
     }
     let is_demoted_inst = |inst: &Instruction| -> bool {
         match inst.class.opcode {
-            Op::Store => id_op(inst, 0).map_or(false, |p| vars.contains(&p)),
-            Op::Variable => inst.result_id.map_or(false, |r| vars.contains(&r)),
-            _ => inst.result_id.map_or(false, |r| set.contains(&r)),
+            Op::Store => id_op(inst, 0).is_some_and(|p| vars.contains(&p)),
+            Op::Variable => inst.result_id.is_some_and(|r| vars.contains(&r)),
+            _ => inst.result_id.is_some_and(|r| set.contains(&r)),
         }
     };
 
@@ -531,7 +739,7 @@ fn run_f16(l: &mut Lifted, sites: &[u32], ops: &mut Vec<EditOp>) -> Result<Repor
         if !set.contains(&id) {
             continue;
         }
-        let leaves = real_uses(l, id).any(|s| inst_at(l, *s).map_or(true, |u| !is_demoted_inst(u)));
+        let leaves = real_uses(l, id).any(|s| inst_at(l, *s).is_none_or(|u| !is_demoted_inst(u)));
         if leaves {
             needs_back.push(id);
         }
@@ -548,12 +756,21 @@ fn run_f16(l: &mut Lifted, sites: &[u32], ops: &mut Vec<EditOp>) -> Result<Repor
     for f in &l.module.functions {
         for b in &f.blocks {
             for inst in &b.instructions {
-                if inst.class.opcode != Op::Phi || !inst.result_id.map_or(false, |r| set.contains(&r)) {
+                if inst.class.opcode != Op::Phi || !inst.result_id.is_some_and(|r| set.contains(&r))
+                {
                     continue;
                 }
                 for pair in inst.operands.chunks(2) {
-                    let (Some(x), Some(label)) = (pair[0].id_ref_any(), pair.get(1).and_then(|o| o.id_ref_any())) else { continue };
-                    if set.contains(&x) || l.constants.contains_key(&x) || !l.result_types.get(&x).map_or(false, |&t| is_f32_value(l, t)) {
+                    let (Some(x), Some(label)) = (
+                        pair[0].id_ref_any(),
+                        pair.get(1).and_then(|o| o.id_ref_any()),
+                    ) else {
+                        continue;
+                    };
+                    if set.contains(&x)
+                        || l.constants.contains_key(&x)
+                        || !l.result_types.get(&x).is_some_and(|&t| is_f32_value(l, t))
+                    {
                         continue;
                     }
                     if !phi_needs.contains(&(x, label)) {
@@ -569,7 +786,10 @@ fn run_f16(l: &mut Lifted, sites: &[u32], ops: &mut Vec<EditOp>) -> Result<Repor
     for (x, label) in phi_needs {
         let id = fresh_id(l);
         phi_conv.insert((x, label), id);
-        let (fi, bi) = *l.label_index.get(&label).ok_or_else(|| anyhow!("phi predecessor %{label} is not a label"))?;
+        let (fi, bi) = *l
+            .label_index
+            .get(&label)
+            .ok_or_else(|| anyhow!("phi predecessor %{label} is not a label"))?;
         phi_end.entry((fi, bi)).or_default().push((x, id));
     }
 
@@ -601,7 +821,11 @@ fn run_f16(l: &mut Lifted, sites: &[u32], ops: &mut Vec<EditOp>) -> Result<Repor
                 let desc = describe(l, &inst);
                 let rid = inst.result_id;
                 let rty = inst.result_type;
-                let store_var = if op == Op::Store { id_op(&inst, 0) } else { None };
+                let store_var = if op == Op::Store {
+                    id_op(&inst, 0)
+                } else {
+                    None
+                };
                 let mut ni = inst;
                 let mut nconv = 0usize;
                 match op {
@@ -619,22 +843,37 @@ fn run_f16(l: &mut Lifted, sites: &[u32], ops: &mut Vec<EditOp>) -> Result<Repor
                     Op::Phi => {
                         let n = ni.operands.len();
                         for i in (0..n).step_by(2) {
-                            let (Some(x), Some(label)) = (ni.operands[i].id_ref_any(), ni.operands.get(i + 1).and_then(|o| o.id_ref_any())) else { continue };
-                            if set.contains(&x) || !l.result_types.get(&x).map_or(false, |&t| is_f32_value(l, t)) {
+                            let (Some(x), Some(label)) = (
+                                ni.operands[i].id_ref_any(),
+                                ni.operands.get(i + 1).and_then(|o| o.id_ref_any()),
+                            ) else {
+                                continue;
+                            };
+                            if set.contains(&x)
+                                || !l.result_types.get(&x).is_some_and(|&t| is_f32_value(l, t))
+                            {
                                 continue;
                             }
-                            let c = if l.constants.contains_key(&x) { f16.constant(l, x)? } else { phi_conv[&(x, label)] };
+                            let c = if l.constants.contains_key(&x) {
+                                f16.constant(l, x)?
+                            } else {
+                                phi_conv[&(x, label)]
+                            };
                             ni.operands[i] = Operand::IdRef(c);
                         }
                         nconv += phi_extra.get(&rid.unwrap_or(0)).copied().unwrap_or(0);
                     }
                     _ => {
                         for i in 0..ni.operands.len() {
-                            let Some(x) = ni.operands[i].id_ref_any() else { continue };
+                            let Some(x) = ni.operands[i].id_ref_any() else {
+                                continue;
+                            };
                             if set.contains(&x) {
                                 continue;
                             }
-                            let Some(&t) = l.result_types.get(&x) else { continue };
+                            let Some(&t) = l.result_types.get(&x) else {
+                                continue;
+                            };
                             if !is_f32_value(l, t) {
                                 continue;
                             }
@@ -676,18 +915,33 @@ fn run_f16(l: &mut Lifted, sites: &[u32], ops: &mut Vec<EditOp>) -> Result<Repor
                 let (target, detail) = match op {
                     Op::Variable => {
                         let v = rid.unwrap();
-                        (v, format!("OpVariable {} Function f32->f16 (demoted through its loads)", var_name(l, v)))
+                        (
+                            v,
+                            format!(
+                                "OpVariable {} Function f32->f16 (demoted through its loads)",
+                                var_name(l, v)
+                            ),
+                        )
                     }
                     Op::Store => {
                         let v = store_var.unwrap();
-                        (v, format!("{desc} to {} f32->f16 (+{nconv} converts)", var_name(l, v)))
+                        (
+                            v,
+                            format!("{desc} to {} f32->f16 (+{nconv} converts)", var_name(l, v)),
+                        )
                     }
                     _ => {
                         report.demoted += 1;
                         (rid.unwrap(), format!("{desc} f32->f16 (+{nconv} converts)"))
                     }
                 };
-                ops.push(EditOp { pass: "demote_f16", class: Class::Lossy, target, replaced_by: Some(target), detail });
+                ops.push(EditOp {
+                    pass: "demote_f16",
+                    class: Class::Lossy,
+                    target,
+                    replaced_by: Some(target),
+                    detail,
+                });
             }
             if !phi_backs.is_empty() {
                 out.append(&mut phi_backs);
@@ -705,7 +959,12 @@ fn run_f16(l: &mut Lifted, sites: &[u32], ops: &mut Vec<EditOp>) -> Result<Repor
                     }
                 }
                 let mut idx = out.len().saturating_sub(1);
-                if idx > 0 && matches!(out[idx - 1].class.opcode, Op::SelectionMerge | Op::LoopMerge) {
+                if idx > 0
+                    && matches!(
+                        out[idx - 1].class.opcode,
+                        Op::SelectionMerge | Op::LoopMerge
+                    )
+                {
                     idx -= 1;
                 }
                 out.splice(idx..idx, ins);
@@ -716,9 +975,18 @@ fn run_f16(l: &mut Lifted, sites: &[u32], ops: &mut Vec<EditOp>) -> Result<Repor
     for (from, to) in alias {
         replace_uses(l, from, to);
     }
-    let has_cap = l.module.capabilities.iter().any(|c| c.operands.first() == Some(&Operand::Capability(Capability::Float16)));
+    let has_cap = l
+        .module
+        .capabilities
+        .iter()
+        .any(|c| c.operands.first() == Some(&Operand::Capability(Capability::Float16)));
     if !has_cap {
-        l.module.capabilities.push(Instruction::new(Op::Capability, None, None, vec![Operand::Capability(Capability::Float16)]));
+        l.module.capabilities.push(Instruction::new(
+            Op::Capability,
+            None,
+            None,
+            vec![Operand::Capability(Capability::Float16)],
+        ));
     }
     l.reanalyze()?;
     Ok(report)
@@ -740,13 +1008,21 @@ pub fn group_converts(l: &mut Lifted, ops: &mut Vec<EditOp>) -> usize {
                     if inst.class.opcode != Op::FConvert {
                         continue;
                     }
-                    let (Some(bid), Some(bty), Some(a)) = (inst.result_id, inst.result_type, id_op(inst, 0)) else { continue };
+                    let (Some(bid), Some(bty), Some(a)) =
+                        (inst.result_id, inst.result_type, id_op(inst, 0))
+                    else {
+                        continue;
+                    };
                     let Some(ai) = def_inst(l, a) else { continue };
                     if ai.class.opcode != Op::FConvert {
                         continue;
                     }
-                    let (Some(aty), Some(x)) = (ai.result_type, id_op(ai, 0)) else { continue };
-                    if l.result_types.get(&x) != Some(&bty) || float_width(l, aty) < float_width(l, bty) {
+                    let (Some(aty), Some(x)) = (ai.result_type, id_op(ai, 0)) else {
+                        continue;
+                    };
+                    if l.result_types.get(&x) != Some(&bty)
+                        || float_width(l, aty) < float_width(l, bty)
+                    {
                         continue;
                     }
                     if real_uses(l, a).count() != 1 || !taken.insert(a) || taken.contains(&bid) {
@@ -768,7 +1044,13 @@ pub fn group_converts(l: &mut Lifted, ops: &mut Vec<EditOp>) -> usize {
                 l.type_name(l.result_types[&b])
             );
             replace_uses(l, b, x);
-            ops.push(EditOp { pass: "group_converts", class: Class::Exact, target: b, replaced_by: Some(x), detail });
+            ops.push(EditOp {
+                pass: "group_converts",
+                class: Class::Exact,
+                target: b,
+                replaced_by: Some(x),
+                detail,
+            });
         }
         let ids: HashSet<u32> = pairs.iter().flat_map(|&(b, a, _)| [b, a]).collect();
         remove_defs(l, &ids);

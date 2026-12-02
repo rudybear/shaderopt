@@ -1,11 +1,14 @@
 //! `shader-ir analyze`: the M2 static analysis CLI (see `lab/CONTRACTS.md`).
 
-use anyhow::{Context, Result};
+use std::path::PathBuf;
+
+use anyhow::Context;
+use anyhow::Result;
 use clap::Args;
-use shader_ir::analysis::{self, AnalyzeOptions};
+use shader_ir::analysis::AnalyzeOptions;
+use shader_ir::analysis::{self};
 use shader_ir::lift::Lifted;
 use shader_ir::read_spv;
-use std::path::PathBuf;
 
 #[derive(Args)]
 pub struct AnalyzeArgs {
@@ -31,13 +34,27 @@ pub fn run(a: &AnalyzeArgs) -> Result<()> {
         None => None,
     };
     let ranges = match &a.ranges {
-        Some(p) => Some(analysis::parse_ranges(&std::fs::read_to_string(p).with_context(|| format!("cannot read {}", p.display()))?)?),
+        Some(p) => Some(analysis::parse_ranges(
+            &std::fs::read_to_string(p).with_context(|| format!("cannot read {}", p.display()))?,
+        )?),
         None => None,
     };
-    let shader = a.spv.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let shader = shader.strip_suffix(".g").map(|s| s.to_string()).unwrap_or(shader);
-    let opts = AnalyzeOptions { shader, debug: debug.as_ref(), ranges: ranges.as_ref() };
-    let result = analysis::analyze(&lifted, &opts).with_context(|| format!("{}", a.spv.display()))?;
+    let shader = a
+        .spv
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let shader = shader
+        .strip_suffix(".g")
+        .map(|s| s.to_string())
+        .unwrap_or(shader);
+    let opts = AnalyzeOptions {
+        shader,
+        debug: debug.as_ref(),
+        ranges: ranges.as_ref(),
+    };
+    let result =
+        analysis::analyze(&lifted, &opts).with_context(|| format!("{}", a.spv.display()))?;
     let json = serde_json::to_string_pretty(&result.to_json())?;
     std::fs::write(&a.out, json).with_context(|| format!("cannot write {}", a.out.display()))?;
     let s = &result.summary;

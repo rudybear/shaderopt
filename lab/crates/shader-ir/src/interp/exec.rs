@@ -11,13 +11,27 @@
 //! A lane that has already been discarded provides no value: the derivative then falls back to 0
 //! and is counted in `EvalOutput::dead_derivatives` (a GPU would give an undefined value).
 
-use super::image::{fetch_2d, sample_2d};
-use super::value::{map1, map2, map3, mk_int, Fp, Ptr, Value};
-use super::{ext, Kind, Program};
-use crate::lift::Type;
-use anyhow::{anyhow, bail, Context, Result};
-use rspirv::dr::{Instruction, Operand};
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::anyhow;
+use anyhow::bail;
+use rspirv::dr::Instruction;
+use rspirv::dr::Operand;
 use spirv::Op;
+
+use super::Kind;
+use super::Program;
+use super::ext;
+use super::image::fetch_2d;
+use super::image::sample_2d;
+use super::value::Fp;
+use super::value::Ptr;
+use super::value::Value;
+use super::value::map1;
+use super::value::map2;
+use super::value::map3;
+use super::value::mk_int;
+use crate::lift::Type;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DerivKind {
@@ -48,7 +62,11 @@ enum Flow {
     Return(Option<Value>),
     Kill,
     Yield(DerivReq),
-    Call { func: usize, args: Vec<Value>, ret: Option<u32> },
+    Call {
+        func: usize,
+        args: Vec<Value>,
+        ret: Option<u32>,
+    },
 }
 
 struct Frame {
@@ -83,7 +101,11 @@ impl<'a> Invocation<'a> {
             x: 0,
             y: 0,
             demoted: false,
-            profile: if prog.profile { Some(vec![super::RangeAcc::EMPTY; prog.template_vals.len()]) } else { None },
+            profile: if prog.profile {
+                Some(vec![super::RangeAcc::EMPTY; prog.template_vals.len()])
+            } else {
+                None
+            },
         }
     }
 
@@ -111,13 +133,24 @@ impl<'a> Invocation<'a> {
         self.y = y;
         self.demoted = false;
         self.stack.clear();
-        self.stack.push(Frame { func: self.prog.entry_fn, block: 0, pc: 0, prev_label: 0, ret_target: None });
+        self.stack.push(Frame {
+            func: self.prog.entry_fn,
+            block: 0,
+            pc: 0,
+            prev_label: 0,
+            ret_target: None,
+        });
         let (w, h) = (self.prog.width as f64, self.prog.height as f64);
         for (id, kind) in &self.prog.inputs {
             let v = match kind {
                 super::InputKind::Uv => {
-                    let fp = Fp { prec: self.prog.mode.prec(32) };
-                    Value::V(vec![Value::F(fp.round((x as f64 + 0.5) / w)), Value::F(fp.round((y as f64 + 0.5) / h))])
+                    let fp = Fp {
+                        prec: self.prog.mode.prec(32),
+                    };
+                    Value::V(vec![
+                        Value::F(fp.round((x as f64 + 0.5) / w)),
+                        Value::F(fp.round((y as f64 + 0.5) / h)),
+                    ])
                 }
                 super::InputKind::FragCoord => Value::V(vec![
                     Value::F(x as f64 + 0.5),
@@ -135,20 +168,28 @@ impl<'a> Invocation<'a> {
     pub fn run(&mut self) -> Result<Status> {
         let module = &self.prog.lifted.module;
         loop {
-            let fr = self.stack.last().ok_or_else(|| anyhow!("empty call stack"))?;
+            let fr = self
+                .stack
+                .last()
+                .ok_or_else(|| anyhow!("empty call stack"))?;
             let (func, block, pc) = (fr.func, fr.block, fr.pc);
             let blk = &module.functions[func].blocks[block];
-            let inst: &'a Instruction = blk
-                .instructions
-                .get(pc)
-                .ok_or_else(|| anyhow!("{}: fell off the end of block %{}", self.prog.label, self.prog.functions_block_label(func, block)))?;
+            let inst: &'a Instruction = blk.instructions.get(pc).ok_or_else(|| {
+                anyhow!(
+                    "{}: fell off the end of block %{}",
+                    self.prog.label,
+                    self.prog.functions_block_label(func, block)
+                )
+            })?;
             self.stack.last_mut().unwrap().pc += 1;
             let flow = self.exec(inst).with_context(|| {
                 format!(
                     "{}: in Op{}{}",
                     self.prog.label,
                     inst.class.opname,
-                    inst.result_id.map(|r| format!(" (%{r})")).unwrap_or_default()
+                    inst.result_id
+                        .map(|r| format!(" (%{r})"))
+                        .unwrap_or_default()
                 )
             })?;
             match flow {
@@ -160,7 +201,11 @@ impl<'a> Invocation<'a> {
                         self.commit(t, v.unwrap_or(Value::Undef));
                     }
                     if self.stack.is_empty() {
-                        return Ok(if self.demoted { Status::Discarded } else { Status::Finished });
+                        return Ok(if self.demoted {
+                            Status::Discarded
+                        } else {
+                            Status::Finished
+                        });
                     }
                 }
                 Flow::Kill => return Ok(Status::Discarded),
@@ -168,15 +213,31 @@ impl<'a> Invocation<'a> {
                 Flow::Call { func, args, ret } => {
                     let info = &self.prog.lifted.functions[func];
                     if info.params.len() != args.len() {
-                        bail!("{}: call to %{} with {} arguments, expected {}", self.prog.label, info.id, args.len(), info.params.len());
+                        bail!(
+                            "{}: call to %{} with {} arguments, expected {}",
+                            self.prog.label,
+                            info.id,
+                            args.len(),
+                            info.params.len()
+                        );
                     }
                     if self.stack.iter().any(|f| f.func == func) {
-                        bail!("{}: recursive call to function %{} is not supported", self.prog.label, info.id);
+                        bail!(
+                            "{}: recursive call to function %{} is not supported",
+                            self.prog.label,
+                            info.id
+                        );
                     }
                     for (p, a) in info.params.iter().zip(args) {
                         self.commit(*p, a);
                     }
-                    self.stack.push(Frame { func, block: 0, pc: 0, prev_label: 0, ret_target: ret });
+                    self.stack.push(Frame {
+                        func,
+                        block: 0,
+                        pc: 0,
+                        prev_label: 0,
+                        ret_target: ret,
+                    });
                 }
             }
         }
@@ -197,7 +258,10 @@ impl<'a> Invocation<'a> {
             .ok_or_else(|| anyhow!("{}: branch to unknown label %{label}", self.prog.label))?;
         let fr = self.stack.last_mut().unwrap();
         if fi != fr.func {
-            bail!("{}: branch to label %{label} of another function", self.prog.label);
+            bail!(
+                "{}: branch to label %{label} of another function",
+                self.prog.label
+            );
         }
         fr.prev_label = self.prog.lifted.functions[fi].blocks[fr.block];
         fr.block = bi;
@@ -221,7 +285,11 @@ impl<'a> Invocation<'a> {
                         }
                     }
                     let v = chosen.ok_or_else(|| {
-                        anyhow!("{}: OpPhi %{} has no operand for predecessor %{prev}", self.prog.label, inst.result_id.unwrap_or(0))
+                        anyhow!(
+                            "{}: OpPhi %{} has no operand for predecessor %{prev}",
+                            self.prog.label,
+                            inst.result_id.unwrap_or(0)
+                        )
                     })?;
                     assigned.push((inst.result_id.unwrap(), self.vals[v as usize].clone()));
                 }
@@ -271,11 +339,14 @@ impl<'a> Invocation<'a> {
 
     #[inline]
     fn rt(&self, inst: &Instruction) -> Result<u32> {
-        inst.result_type.ok_or_else(|| anyhow!("instruction has no result type"))
+        inst.result_type
+            .ok_or_else(|| anyhow!("instruction has no result type"))
     }
 
     fn set(&mut self, inst: &Instruction, v: Value) -> Result<Flow> {
-        let id = inst.result_id.ok_or_else(|| anyhow!("instruction has no result id"))?;
+        let id = inst
+            .result_id
+            .ok_or_else(|| anyhow!("instruction has no result id"))?;
         self.commit(id, v);
         Ok(Flow::Next)
     }
@@ -283,10 +354,16 @@ impl<'a> Invocation<'a> {
     pub fn read_ptr(&self, p: &Ptr) -> Result<Value> {
         let mut v = &self.mem[p.root as usize];
         if matches!(v, Value::Undef) {
-            bail!("load through pointer to variable %{} which has no storage", p.root);
+            bail!(
+                "load through pointer to variable %{} which has no storage",
+                p.root
+            );
         }
         for &i in &p.path {
-            v = v.as_vec()?.get(i as usize).ok_or_else(|| anyhow!("index {i} out of bounds in variable %{}", p.root))?;
+            v = v
+                .as_vec()?
+                .get(i as usize)
+                .ok_or_else(|| anyhow!("index {i} out of bounds in variable %{}", p.root))?;
         }
         Ok(v.clone())
     }
@@ -294,11 +371,16 @@ impl<'a> Invocation<'a> {
     pub fn write_ptr(&mut self, p: &Ptr, val: Value) -> Result<()> {
         let mut v = &mut self.mem[p.root as usize];
         if matches!(v, Value::Undef) {
-            bail!("store through pointer to variable %{} which has no storage", p.root);
+            bail!(
+                "store through pointer to variable %{} which has no storage",
+                p.root
+            );
         }
         for &i in &p.path {
             v = match v {
-                Value::V(xs) => xs.get_mut(i as usize).ok_or_else(|| anyhow!("index {i} out of bounds in variable %{}", p.root))?,
+                Value::V(xs) => xs
+                    .get_mut(i as usize)
+                    .ok_or_else(|| anyhow!("index {i} out of bounds in variable %{}", p.root))?,
                 other => bail!("cannot index into {}", other.describe()),
             };
         }
@@ -348,7 +430,9 @@ impl<'a> Invocation<'a> {
         let signed = self.signed_result(inst)?;
         let a = self.op_val(inst, 0)?;
         let b = self.op_val(inst, 1)?;
-        let r = map2(a, b, &mut |x, y| Ok(mk_int(signed, f(x.as_bits()?, y.as_bits()?))))?;
+        let r = map2(a, b, &mut |x, y| {
+            Ok(mk_int(signed, f(x.as_bits()?, y.as_bits()?)))
+        })?;
         self.set(inst, r)
     }
 
@@ -362,24 +446,36 @@ impl<'a> Invocation<'a> {
     fn icmp(&mut self, inst: &'a Instruction, f: fn(u32, u32) -> bool) -> Result<Flow> {
         let a = self.op_val(inst, 0)?;
         let b = self.op_val(inst, 1)?;
-        let r = map2(a, b, &mut |x, y| Ok(Value::Bool(f(x.as_bits()?, y.as_bits()?))))?;
+        let r = map2(a, b, &mut |x, y| {
+            Ok(Value::Bool(f(x.as_bits()?, y.as_bits()?)))
+        })?;
         self.set(inst, r)
     }
 
     fn lbin(&mut self, inst: &'a Instruction, f: fn(bool, bool) -> bool) -> Result<Flow> {
         let a = self.op_val(inst, 0)?;
         let b = self.op_val(inst, 1)?;
-        let r = map2(a, b, &mut |x, y| Ok(Value::Bool(f(x.as_bool()?, y.as_bool()?))))?;
+        let r = map2(a, b, &mut |x, y| {
+            Ok(Value::Bool(f(x.as_bool()?, y.as_bool()?)))
+        })?;
         self.set(inst, r)
     }
 
     /// Converts scalar leaves to the result kind from bits/values.
-    fn convert(&mut self, inst: &'a Instruction, f: fn(&Value, Kind, Fp) -> Result<Value>) -> Result<Flow> {
+    fn convert(
+        &mut self,
+        inst: &'a Instruction,
+        f: fn(&Value, Kind, Fp) -> Result<Value>,
+    ) -> Result<Flow> {
         let rt = self.rt(inst)?;
         let kind = self.prog.scalar_kind(rt)?;
         let fp = match kind {
-            Kind::Float { width } => Fp { prec: self.prog.mode.prec(width) },
-            _ => Fp { prec: super::value::Prec::P64 },
+            Kind::Float { width } => Fp {
+                prec: self.prog.mode.prec(width),
+            },
+            _ => Fp {
+                prec: super::value::Prec::P64,
+            },
         };
         let a = self.op_val(inst, 0)?;
         let r = map1(a, &mut |x| f(x, kind, fp))?;
@@ -389,7 +485,13 @@ impl<'a> Invocation<'a> {
     fn deriv(&mut self, inst: &'a Instruction, kind: DerivKind, fine: bool) -> Result<Flow> {
         let ty = self.rt(inst)?;
         let value = self.op_val(inst, 0)?.clone();
-        Ok(Flow::Yield(DerivReq { result: inst.result_id.unwrap(), ty, kind, fine, value }))
+        Ok(Flow::Yield(DerivReq {
+            result: inst.result_id.unwrap(),
+            ty,
+            kind,
+            fine,
+            value,
+        }))
     }
 
     /// Parses trailing image operands and returns the integer texel offset.
@@ -399,7 +501,16 @@ impl<'a> Invocation<'a> {
             let bits = mask.bits();
             let mut idx = start + 1;
             // In operand order: Bias, Lod, Grad (2 ids), ConstOffset, Offset, ConstOffsets, Sample, MinLod.
-            for (bit, n_ids) in [(1u32, 1usize), (2, 1), (4, 2), (8, 1), (16, 1), (32, 1), (64, 1), (128, 1)] {
+            for (bit, n_ids) in [
+                (1u32, 1usize),
+                (2, 1),
+                (4, 2),
+                (8, 1),
+                (16, 1),
+                (32, 1),
+                (64, 1),
+                (128, 1),
+            ] {
                 if bits & bit != 0 {
                     if bit == 8 || bit == 16 {
                         let v = self.op_val(inst, idx)?;
@@ -436,7 +547,14 @@ impl<'a> Invocation<'a> {
         }
         let offset = self.image_offset(inst, 2)?;
         let img = &self.prog.images[idx];
-        let t = sample_2d(&img.image, img.filter, coord[0], coord[1], offset, self.prog.weight_bits);
+        let t = sample_2d(
+            &img.image,
+            img.filter,
+            coord[0],
+            coord[1],
+            offset,
+            self.prog.weight_bits,
+        );
         let r = Value::V(t.iter().map(|c| Value::F(fp.round(*c))).collect());
         self.set(inst, r)
     }
@@ -444,7 +562,9 @@ impl<'a> Invocation<'a> {
     // ---- the instruction switch ---------------------------------------------------------
 
     fn exec(&mut self, inst: &'a Instruction) -> Result<Flow> {
-        use std::ops::{BitAnd, BitOr, BitXor};
+        use std::ops::BitAnd;
+        use std::ops::BitOr;
+        use std::ops::BitXor;
         match inst.class.opcode {
             Op::Nop | Op::Line | Op::NoLine | Op::SelectionMerge | Op::LoopMerge => Ok(Flow::Next),
 
@@ -460,7 +580,10 @@ impl<'a> Invocation<'a> {
                     _ => self.prog.zero(pointee)?,
                 };
                 self.mem[id as usize] = init;
-                self.vals[id as usize] = Value::Ptr(Ptr { root: id, path: Vec::new() });
+                self.vals[id as usize] = Value::Ptr(Ptr {
+                    root: id,
+                    path: Vec::new(),
+                });
                 Ok(Flow::Next)
             }
             Op::Load => {
@@ -509,7 +632,10 @@ impl<'a> Invocation<'a> {
                 let mut v = self.op_val(inst, 0)?;
                 for i in 1..inst.operands.len() {
                     let idx = self.op_lit(inst, i)? as usize;
-                    v = v.as_vec()?.get(idx).ok_or_else(|| anyhow!("CompositeExtract index {idx} out of bounds"))?;
+                    v = v
+                        .as_vec()?
+                        .get(idx)
+                        .ok_or_else(|| anyhow!("CompositeExtract index {idx} out of bounds"))?;
                 }
                 let v = v.clone();
                 self.set(inst, v)
@@ -522,7 +648,9 @@ impl<'a> Invocation<'a> {
                     for i in 2..inst.operands.len() {
                         let idx = self.op_lit(inst, i)? as usize;
                         slot = match slot {
-                            Value::V(xs) => xs.get_mut(idx).ok_or_else(|| anyhow!("CompositeInsert index {idx} out of bounds"))?,
+                            Value::V(xs) => xs.get_mut(idx).ok_or_else(|| {
+                                anyhow!("CompositeInsert index {idx} out of bounds")
+                            })?,
                             other => bail!("cannot index into {}", other.describe()),
                         };
                     }
@@ -543,7 +671,9 @@ impl<'a> Invocation<'a> {
                         if idx < a.len() {
                             a[idx].clone()
                         } else {
-                            b.get(idx - a.len()).ok_or_else(|| anyhow!("shuffle index {idx} out of bounds"))?.clone()
+                            b.get(idx - a.len())
+                                .ok_or_else(|| anyhow!("shuffle index {idx} out of bounds"))?
+                                .clone()
                         }
                     });
                 }
@@ -552,7 +682,11 @@ impl<'a> Invocation<'a> {
             Op::VectorExtractDynamic => {
                 let v = self.op_val(inst, 0)?;
                 let i = self.op_val(inst, 1)?.as_index()?;
-                let r = v.as_vec()?.get(i).ok_or_else(|| anyhow!("dynamic index {i} out of bounds"))?.clone();
+                let r = v
+                    .as_vec()?
+                    .get(i)
+                    .ok_or_else(|| anyhow!("dynamic index {i} out of bounds"))?
+                    .clone();
                 self.set(inst, r)
             }
             Op::VectorInsertDynamic => {
@@ -560,7 +694,10 @@ impl<'a> Invocation<'a> {
                 let c = self.op_val(inst, 1)?.clone();
                 let i = self.op_val(inst, 2)?.as_index()?;
                 match &mut v {
-                    Value::V(xs) => *xs.get_mut(i).ok_or_else(|| anyhow!("dynamic index {i} out of bounds"))? = c,
+                    Value::V(xs) => {
+                        *xs.get_mut(i)
+                            .ok_or_else(|| anyhow!("dynamic index {i} out of bounds"))? = c
+                    }
                     other => bail!("cannot index into {}", other.describe()),
                 }
                 self.set(inst, v)
@@ -642,7 +779,10 @@ impl<'a> Invocation<'a> {
                 let fp = self.prog.fp(self.rt(inst)?)?;
                 let a = self.op_val(inst, 0)?.floats()?;
                 let b = self.op_val(inst, 1)?.floats()?;
-                let cols = b.iter().map(|bj| Value::V(a.iter().map(|ai| Value::F(fp.mul(*ai, *bj))).collect())).collect();
+                let cols = b
+                    .iter()
+                    .map(|bj| Value::V(a.iter().map(|ai| Value::F(fp.mul(*ai, *bj))).collect()))
+                    .collect();
                 self.set(inst, Value::V(cols))
             }
 
@@ -666,7 +806,11 @@ impl<'a> Invocation<'a> {
                     0
                 } else {
                     let r = a.wrapping_rem(b);
-                    (if r != 0 && ((r < 0) != (b < 0)) { r.wrapping_add(b) } else { r }) as u32
+                    (if r != 0 && ((r < 0) != (b < 0)) {
+                        r.wrapping_add(b)
+                    } else {
+                        r
+                    }) as u32
                 }
             }),
             Op::UMod => self.ibin(inst, |a, b| if b == 0 { 0 } else { a % b }),
@@ -705,8 +849,17 @@ impl<'a> Invocation<'a> {
                 let ins = self.op_val(inst, 1)?.clone();
                 let off = self.op_val(inst, 2)?.as_bits()?;
                 let cnt = self.op_val(inst, 3)?.as_bits()?;
-                let mask = if cnt >= 32 { u32::MAX } else { ((1u32 << cnt) - 1) << off.min(31) };
-                let r = map2(&base, &ins, &mut |b, i| Ok(mk_int(signed_result, (b.as_bits()? & !mask) | ((i.as_bits()? << off.min(31)) & mask))))?;
+                let mask = if cnt >= 32 {
+                    u32::MAX
+                } else {
+                    ((1u32 << cnt) - 1) << off.min(31)
+                };
+                let r = map2(&base, &ins, &mut |b, i| {
+                    Ok(mk_int(
+                        signed_result,
+                        (b.as_bits()? & !mask) | ((i.as_bits()? << off.min(31)) & mask),
+                    ))
+                })?;
                 self.set(inst, r)
             }
 
@@ -747,7 +900,9 @@ impl<'a> Invocation<'a> {
                 let a = self.op_val(inst, 1)?;
                 let b = self.op_val(inst, 2)?;
                 let r = match c {
-                    Value::V(_) => map3(c, a, b, &mut |c, a, b| Ok(if c.as_bool()? { a.clone() } else { b.clone() }))?,
+                    Value::V(_) => map3(c, a, b, &mut |c, a, b| {
+                        Ok(if c.as_bool()? { a.clone() } else { b.clone() })
+                    })?,
                     c => {
                         if c.as_bool()? {
                             a.clone()
@@ -782,10 +937,16 @@ impl<'a> Invocation<'a> {
             // ---- conversions ----
             Op::ConvertFToS => self.convert(inst, |x, _, _| Ok(Value::I32(x.as_f()? as i32))),
             Op::ConvertFToU => self.convert(inst, |x, _, _| Ok(Value::U32(x.as_f()? as u32))),
-            Op::ConvertSToF => self.convert(inst, |x, _, fp| Ok(Value::F(fp.round(x.as_bits()? as i32 as f64)))),
-            Op::ConvertUToF => self.convert(inst, |x, _, fp| Ok(Value::F(fp.round(x.as_bits()? as f64)))),
+            Op::ConvertSToF => self.convert(inst, |x, _, fp| {
+                Ok(Value::F(fp.round(x.as_bits()? as i32 as f64)))
+            }),
+            Op::ConvertUToF => {
+                self.convert(inst, |x, _, fp| Ok(Value::F(fp.round(x.as_bits()? as f64))))
+            }
             Op::FConvert => self.convert(inst, |x, _, fp| Ok(Value::F(fp.round(x.as_f()?)))),
-            Op::QuantizeToF16 => self.convert(inst, |x, _, fp| Ok(Value::F(fp.round(super::value::r16(x.as_f()? as f32))))),
+            Op::QuantizeToF16 => self.convert(inst, |x, _, fp| {
+                Ok(Value::F(fp.round(super::value::r16(x.as_f()? as f32))))
+            }),
             Op::SConvert | Op::UConvert => self.convert(inst, |x, k, _| match k {
                 Kind::Int { signed } => Ok(mk_int(signed, x.as_bits()?)),
                 other => bail!("integer conversion to {other:?}"),
@@ -825,7 +986,13 @@ impl<'a> Invocation<'a> {
                     _ => bail!("OpExtInst without instruction number"),
                 };
                 if Some(set) != self.prog.glsl_set {
-                    let name = self.prog.lifted.ext_inst_imports.get(&set).map(|s| s.as_str()).unwrap_or("?");
+                    let name = self
+                        .prog
+                        .lifted
+                        .ext_inst_imports
+                        .get(&set)
+                        .map(|s| s.as_str())
+                        .unwrap_or("?");
                     bail!("extended instruction set {name:?} is not supported (only GLSL.std.450)");
                 }
                 let r = ext::glsl(self, inst, n)?;
@@ -851,7 +1018,10 @@ impl<'a> Invocation<'a> {
                     bail!("texelFetch coordinate must be an ivec2");
                 }
                 let offset = self.image_offset(inst, 2)?;
-                let (x, y) = (c[0].as_bits()? as i32 as i64 + offset[0], c[1].as_bits()? as i32 as i64 + offset[1]);
+                let (x, y) = (
+                    c[0].as_bits()? as i32 as i64 + offset[0],
+                    c[1].as_bits()? as i32 as i64 + offset[1],
+                );
                 let t = fetch_2d(&self.prog.images[idx].image, x, y);
                 let r = Value::V(t.iter().map(|v| Value::F(fp.round(*v))).collect());
                 self.set(inst, r)
@@ -861,11 +1031,17 @@ impl<'a> Invocation<'a> {
                 let signed = matches!(self.prog.scalar_kind(rt)?, Kind::Int { signed: true });
                 let idx = self.image_index(self.op_val(inst, 0)?)?;
                 let img = &self.prog.images[idx].image;
-                let r = Value::V(vec![mk_int(signed, img.width as u32), mk_int(signed, img.height as u32)]);
+                let r = Value::V(vec![
+                    mk_int(signed, img.width as u32),
+                    mk_int(signed, img.height as u32),
+                ]);
                 self.set(inst, r)
             }
             Op::ImageQueryLevels => {
-                let signed = matches!(self.prog.scalar_kind(self.rt(inst)?)?, Kind::Int { signed: true });
+                let signed = matches!(
+                    self.prog.scalar_kind(self.rt(inst)?)?,
+                    Kind::Int { signed: true }
+                );
                 self.set(inst, mk_int(signed, 1))
             }
 
@@ -926,7 +1102,11 @@ impl<'a> Invocation<'a> {
                 for i in 1..inst.operands.len() {
                     args.push(self.op_val(inst, i)?.clone());
                 }
-                Ok(Flow::Call { func, args, ret: inst.result_id })
+                Ok(Flow::Call {
+                    func,
+                    args,
+                    ret: inst.result_id,
+                })
             }
 
             other => bail!("unsupported opcode Op{} ({other:?})", inst.class.opname),
@@ -937,7 +1117,11 @@ impl<'a> Invocation<'a> {
 /// `m * v` for a column-major matrix: row `i` of the result is `dot(row_i(m), v)`.
 fn mat_vec(fp: Fp, m: &[Value], v: &[f64]) -> Result<Value> {
     if m.len() != v.len() {
-        bail!("matrix*vector size mismatch: {} columns vs {} components", m.len(), v.len());
+        bail!(
+            "matrix*vector size mismatch: {} columns vs {} components",
+            m.len(),
+            v.len()
+        );
     }
     let cols: Vec<Vec<f64>> = m.iter().map(|c| c.floats()).collect::<Result<_>>()?;
     let rows = cols.first().map(|c| c.len()).unwrap_or(0);
@@ -951,20 +1135,36 @@ fn mat_vec(fp: Fp, m: &[Value], v: &[f64]) -> Result<Value> {
 
 impl<'a> Program<'a> {
     fn functions_block_label(&self, func: usize, block: usize) -> u32 {
-        self.lifted.functions.get(func).and_then(|f| f.blocks.get(block).copied()).unwrap_or(0)
+        self.lifted
+            .functions
+            .get(func)
+            .and_then(|f| f.blocks.get(block).copied())
+            .unwrap_or(0)
     }
 }
 
 /// Computes the derivative for `lane` (0 = top-left, 1 = top-right, 2 = bottom-left,
 /// 3 = bottom-right) from the operand values of the four lanes (`None` = lane already dead).
-pub fn derivative(req: &DerivReq, lane: usize, vals: &[Option<&Value>], fp: Fp, dead: &mut usize) -> Result<Value> {
+pub fn derivative(
+    req: &DerivReq,
+    lane: usize,
+    vals: &[Option<&Value>],
+    fp: Fp,
+    dead: &mut usize,
+) -> Result<Value> {
     let (row, col) = (lane >> 1, lane & 1);
-    let dx_pair = if req.fine { (row * 2, row * 2 + 1) } else { (0, 1) };
+    let dx_pair = if req.fine {
+        (row * 2, row * 2 + 1)
+    } else {
+        (0, 1)
+    };
     let dy_pair = if req.fine { (col, col + 2) } else { (0, 2) };
     let own = vals[lane].ok_or_else(|| anyhow!("derivative requested by a dead lane"))?;
     let mut diff = |pair: (usize, usize)| -> Result<Value> {
         match (vals[pair.0], vals[pair.1]) {
-            (Some(a), Some(b)) => map2(b, a, &mut |x, y| Ok(Value::F(fp.sub(x.as_f()?, y.as_f()?)))),
+            (Some(a), Some(b)) => {
+                map2(b, a, &mut |x, y| Ok(Value::F(fp.sub(x.as_f()?, y.as_f()?))))
+            }
             _ => {
                 *dead += 1;
                 map1(own, &mut |_| Ok(Value::F(0.0)))
@@ -977,7 +1177,9 @@ pub fn derivative(req: &DerivReq, lane: usize, vals: &[Option<&Value>], fp: Fp, 
         DerivKind::Fwidth => {
             let dx = diff(dx_pair)?;
             let dy = diff(dy_pair)?;
-            map2(&dx, &dy, &mut |a, b| Ok(Value::F(fp.add(fp.abs(a.as_f()?), fp.abs(b.as_f()?)))))?
+            map2(&dx, &dy, &mut |a, b| {
+                Ok(Value::F(fp.add(fp.abs(a.as_f()?), fp.abs(b.as_f()?))))
+            })?
         }
     })
 }

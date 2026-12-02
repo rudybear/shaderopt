@@ -20,13 +20,30 @@
 //! phis are threaded through the iterations. Class `exact`. Decorations on cloned results are
 //! copied; `OpName`s of removed ids are dropped. `--only-op` matches the header label.
 
+use std::collections::HashMap;
+use std::collections::HashSet;
+
+use rspirv::dr::Block;
+use rspirv::dr::Instruction;
+use rspirv::dr::Operand;
+use spirv::Op;
+use spirv::StorageClass;
+
+use super::Class;
+use super::EditOp;
+use super::Opts;
 use super::cfg::Cfg;
-use super::consts::{self, CV};
-use super::{copy_decorations, def_inst, fresh_id, id_op, real_uses, remove_metadata, Class, EditOp, Opts};
-use crate::lift::{Lifted, Site, Type};
-use rspirv::dr::{Block, Instruction, Operand};
-use spirv::{Op, StorageClass};
-use std::collections::{HashMap, HashSet};
+use super::consts::CV;
+use super::consts::{self};
+use super::copy_decorations;
+use super::def_inst;
+use super::fresh_id;
+use super::id_op;
+use super::real_uses;
+use super::remove_metadata;
+use crate::lift::Lifted;
+use crate::lift::Site;
+use crate::lift::Type;
 
 pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
     let mut total = 0;
@@ -110,12 +127,18 @@ fn find(l: &Lifted, opts: &Opts) -> Option<Found> {
         let info = &l.functions[fi];
         for h in 0..func.blocks.len() {
             let hl = cfg.labels[h];
-            let Some(st) = info.headers.get(&hl) else { continue };
-            let Some(cl) = st.continue_target else { continue };
+            let Some(st) = info.headers.get(&hl) else {
+                continue;
+            };
+            let Some(cl) = st.continue_target else {
+                continue;
+            };
             if !opts.allows(hl) {
                 continue;
             }
-            let (Some(&m), Some(&c)) = (cfg.index.get(&st.merge), cfg.index.get(&cl)) else { continue };
+            let (Some(&m), Some(&c)) = (cfg.index.get(&st.merge), cfg.index.get(&cl)) else {
+                continue;
+            };
             // Loop blocks: reachable from h without passing through m.
             let mut lset: HashSet<usize> = HashSet::new();
             let mut stack = vec![h];
@@ -131,7 +154,13 @@ fn find(l: &Lifted, opts: &Opts) -> Option<Found> {
                 continue;
             }
             // No inner loops; contiguous in module order.
-            if lset.iter().any(|&b| b != h && info.headers.get(&cfg.labels[b]).map_or(false, |s| s.continue_target.is_some())) {
+            if lset.iter().any(|&b| {
+                b != h
+                    && info
+                        .headers
+                        .get(&cfg.labels[b])
+                        .is_some_and(|s| s.continue_target.is_some())
+            }) {
                 continue;
             }
             let mut blocks: Vec<usize> = lset.iter().copied().collect();
@@ -140,7 +169,11 @@ fn find(l: &Lifted, opts: &Opts) -> Option<Found> {
                 continue;
             }
             // Single outside predecessor p and the back edge from c.
-            let outside: Vec<usize> = cfg.pred[h].iter().copied().filter(|b| !lset.contains(b)).collect();
+            let outside: Vec<usize> = cfg.pred[h]
+                .iter()
+                .copied()
+                .filter(|b| !lset.contains(b))
+                .collect();
             let [p] = outside[..] else { continue };
             if cfg.pred[h].len() != 2 || !cfg.pred[h].contains(&c) {
                 continue;
@@ -160,7 +193,9 @@ fn find(l: &Lifted, opts: &Opts) -> Option<Found> {
             let x = match hterm.class.opcode {
                 Op::BranchConditional => h,
                 Op::Branch => {
-                    let Some(&x) = cfg.index.get(&id_op(hterm, 0)?) else { continue };
+                    let Some(&x) = cfg.index.get(&id_op(hterm, 0)?) else {
+                        continue;
+                    };
                     if !lset.contains(&x) || cfg.pred[x] != vec![h] || x == c {
                         continue;
                     }
@@ -175,7 +210,11 @@ fn find(l: &Lifted, opts: &Opts) -> Option<Found> {
                 continue;
             }
             let xterm = func.blocks[x].instructions.last()?;
-            let (Some(cond), Some(tt), Some(ff)) = (id_op(xterm, 0), id_op(xterm, 1), id_op(xterm, 2)) else { continue };
+            let (Some(cond), Some(tt), Some(ff)) =
+                (id_op(xterm, 0), id_op(xterm, 1), id_op(xterm, 2))
+            else {
+                continue;
+            };
             let (b0, cont_when_true) = if tt == st.merge && ff != st.merge {
                 (ff, false)
             } else if ff == st.merge && tt != st.merge {
@@ -183,12 +222,14 @@ fn find(l: &Lifted, opts: &Opts) -> Option<Found> {
             } else {
                 continue;
             };
-            if !cfg.index.get(&b0).map_or(false, |b| lset.contains(b)) {
+            if !cfg.index.get(&b0).is_some_and(|b| lset.contains(b)) {
                 continue;
             }
             // Condition: integer compare of the induction value against a constant, defined
             // in h or x.
-            let Some(Site::Inst(_, cb, _)) = l.defs.get(&cond).copied() else { continue };
+            let Some(Site::Inst(_, cb, _)) = l.defs.get(&cond).copied() else {
+                continue;
+            };
             if cb != h && cb != x {
                 continue;
             }
@@ -197,7 +238,9 @@ fn find(l: &Lifted, opts: &Opts) -> Option<Found> {
             if cmp(cop, 0, 0).is_none() {
                 continue;
             }
-            let (Some(ca), Some(cb_)) = (id_op(cinst, 0), id_op(cinst, 1)) else { continue };
+            let (Some(ca), Some(cb_)) = (id_op(cinst, 0), id_op(cinst, 1)) else {
+                continue;
+            };
             let (iv, k, iv_left) = if let Some(k) = int_const(l, cb_) {
                 (ca, k, true)
             } else if let Some(k) = int_const(l, ca) {
@@ -205,18 +248,27 @@ fn find(l: &Lifted, opts: &Opts) -> Option<Found> {
             } else {
                 continue;
             };
-            let Some(ivinst) = def_inst(l, iv) else { continue };
+            let Some(ivinst) = def_inst(l, iv) else {
+                continue;
+            };
             let int_ty = ivinst.result_type.unwrap_or(0);
             if !matches!(l.types.get(&int_ty), Some(Type::Int { width: 32, .. })) {
                 continue;
             }
             let (induction, init, step, desc) = match ivinst.class.opcode {
                 Op::Phi => {
-                    let Some(Site::Inst(_, pb, _)) = l.defs.get(&iv).copied() else { continue };
+                    let Some(Site::Inst(_, pb, _)) = l.defs.get(&iv).copied() else {
+                        continue;
+                    };
                     if pb != h || ivinst.operands.len() != 4 {
                         continue;
                     }
-                    let (v0, l0, v1, l1) = (id_op(ivinst, 0)?, id_op(ivinst, 1)?, id_op(ivinst, 2)?, id_op(ivinst, 3)?);
+                    let (v0, l0, v1, l1) = (
+                        id_op(ivinst, 0)?,
+                        id_op(ivinst, 1)?,
+                        id_op(ivinst, 2)?,
+                        id_op(ivinst, 3)?,
+                    );
                     let pl = cfg.labels[p];
                     let (init_id, next) = if l0 == pl && l1 == cl {
                         (v0, v1)
@@ -225,8 +277,12 @@ fn find(l: &Lifted, opts: &Opts) -> Option<Found> {
                     } else {
                         continue;
                     };
-                    let Some(init) = int_const(l, init_id) else { continue };
-                    let Some(step) = step_of(l, next, iv) else { continue };
+                    let Some(init) = int_const(l, init_id) else {
+                        continue;
+                    };
+                    let Some(step) = step_of(l, next, iv) else {
+                        continue;
+                    };
                     match l.defs.get(&next) {
                         Some(Site::Inst(_, nb, _)) if lset.contains(nb) => {}
                         _ => continue,
@@ -234,14 +290,23 @@ fn find(l: &Lifted, opts: &Opts) -> Option<Found> {
                     (Induction::Phi { phi: iv }, init, step, format!("phi %{iv}"))
                 }
                 Op::Load => {
-                    let Some(Site::Inst(_, lb, _)) = l.defs.get(&iv).copied() else { continue };
+                    let Some(Site::Inst(_, lb, _)) = l.defs.get(&iv).copied() else {
+                        continue;
+                    };
                     if lb != h && lb != x {
                         continue;
                     }
-                    let Some(var) = id_op(ivinst, 0) else { continue };
-                    let Some(vinst) = def_inst(l, var) else { continue };
+                    let Some(var) = id_op(ivinst, 0) else {
+                        continue;
+                    };
+                    let Some(vinst) = def_inst(l, var) else {
+                        continue;
+                    };
                     if vinst.class.opcode != Op::Variable
-                        || !matches!(vinst.operands.first(), Some(Operand::StorageClass(StorageClass::Function)))
+                        || !matches!(
+                            vinst.operands.first(),
+                            Some(Operand::StorageClass(StorageClass::Function))
+                        )
                         || !matches!(l.defs.get(&var), Some(Site::Inst(vf, _, _)) if *vf == fi)
                     {
                         continue;
@@ -274,7 +339,12 @@ fn find(l: &Lifted, opts: &Opts) -> Option<Found> {
                                 let val = id_op(u, 1).unwrap();
                                 if ub == p && uf == fi {
                                     init = int_const(l, val);
-                                } else if uf == fi && lset.contains(&ub) && ub != h && ub != x && cfg.dominates(ub, c) {
+                                } else if uf == fi
+                                    && lset.contains(&ub)
+                                    && ub != h
+                                    && ub != x
+                                    && cfg.dominates(ub, c)
+                                {
                                     let Some(vi) = def_inst(l, val) else {
                                         ok = false;
                                         break;
@@ -284,14 +354,19 @@ fn find(l: &Lifted, opts: &Opts) -> Option<Found> {
                                         break;
                                     };
                                     let load_id = [a, b].into_iter().find(|&o| {
-                                        def_inst(l, o).map_or(false, |d| d.class.opcode == Op::Load && id_op(d, 0) == Some(var))
+                                        def_inst(l, o).is_some_and(|d| {
+                                            d.class.opcode == Op::Load && id_op(d, 0) == Some(var)
+                                        })
                                     });
                                     let Some(load_id) = load_id else {
                                         ok = false;
                                         break;
                                     };
                                     match (l.defs.get(&load_id), l.defs.get(&val)) {
-                                        (Some(Site::Inst(_, lb, li)), Some(Site::Inst(_, nb, _))) if *lb == ub && *li < ui && *nb == ub => {}
+                                        (
+                                            Some(Site::Inst(_, lb, li)),
+                                            Some(Site::Inst(_, nb, _)),
+                                        ) if *lb == ub && *li < ui && *nb == ub => {}
                                         _ => {
                                             ok = false;
                                             break;
@@ -310,7 +385,9 @@ fn find(l: &Lifted, opts: &Opts) -> Option<Found> {
                             }
                         }
                     }
-                    let (Some(init), Some(step), Some((sb, si))) = (init, step, store_at) else { continue };
+                    let (Some(init), Some(step), Some((sb, si))) = (init, step, store_at) else {
+                        continue;
+                    };
                     if !ok || n_stores != 2 {
                         continue;
                     }
@@ -342,7 +419,12 @@ fn find(l: &Lifted, opts: &Opts) -> Option<Found> {
                         continue;
                     }
                     let name = l.name(var).map(|n| format!(" \"{n}\"")).unwrap_or_default();
-                    (Induction::Var { var, load_after }, init, step, format!("variable %{var}{name}"))
+                    (
+                        Induction::Var { var, load_after },
+                        init,
+                        step,
+                        format!("variable %{var}{name}"),
+                    )
                 }
                 _ => continue,
             };
@@ -351,7 +433,11 @@ fn find(l: &Lifted, opts: &Opts) -> Option<Found> {
             let mut trip = 0u32;
             let mut fits = true;
             loop {
-                let (a, b) = if iv_left { (i as u32, k as u32) } else { (k as u32, i as u32) };
+                let (a, b) = if iv_left {
+                    (i as u32, k as u32)
+                } else {
+                    (k as u32, i as u32)
+                };
                 let go = cmp(cop, a, b).unwrap() == cont_when_true;
                 if !go {
                     break;
@@ -375,7 +461,11 @@ fn find(l: &Lifted, opts: &Opts) -> Option<Found> {
                 blocks,
                 b0,
                 exit_label: cfg.labels[x],
-                dead_cond: if real_uses(l, cond).count() == 1 { Some(cond) } else { None },
+                dead_cond: if real_uses(l, cond).count() == 1 {
+                    Some(cond)
+                } else {
+                    None
+                },
                 induction,
                 int_ty,
                 init,
@@ -383,7 +473,11 @@ fn find(l: &Lifted, opts: &Opts) -> Option<Found> {
                 trip,
                 desc: format!(
                     "loop %{hl}: {desc} = {init}; exit when !({}{cname} {}); step {step:+}; {trip} iterations",
-                    if iv_left { "i ".to_string() } else { format!("{k} ") },
+                    if iv_left {
+                        "i ".to_string()
+                    } else {
+                        format!("{k} ")
+                    },
                     if iv_left { k.to_string() } else { "i".into() }
                 ),
             });
@@ -396,10 +490,24 @@ fn one(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> Option<()> {
     let f = find(l, opts)?;
     let n = f.trip as usize;
     let fi = f.fi;
-    let hl = l.module.functions[fi].blocks[f.h].label.as_ref()?.result_id?;
-    let ml = l.module.functions[fi].blocks[f.m].label.as_ref()?.result_id?;
-    let check: Vec<usize> = if f.x == f.h { vec![f.h] } else { vec![f.h, f.x] };
-    let orig: Vec<Block> = f.blocks.iter().map(|&b| l.module.functions[fi].blocks[b].clone()).collect();
+    let hl = l.module.functions[fi].blocks[f.h]
+        .label
+        .as_ref()?
+        .result_id?;
+    let ml = l.module.functions[fi].blocks[f.m]
+        .label
+        .as_ref()?
+        .result_id?;
+    let check: Vec<usize> = if f.x == f.h {
+        vec![f.h]
+    } else {
+        vec![f.h, f.x]
+    };
+    let orig: Vec<Block> = f
+        .blocks
+        .iter()
+        .map(|&b| l.module.functions[fi].blocks[b].clone())
+        .collect();
     let orig_of = |b: usize| &orig[b - f.h];
     let label_of = |b: &Block| b.label.as_ref().unwrap().result_id.unwrap();
     // Loop-defined ids.
@@ -413,11 +521,21 @@ fn one(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> Option<()> {
         }
     }
     // Header phis.
-    let hphis: Vec<Instruction> = orig_of(f.h).instructions.iter().filter(|i| i.class.opcode == Op::Phi).cloned().collect();
+    let hphis: Vec<Instruction> = orig_of(f.h)
+        .instructions
+        .iter()
+        .filter(|i| i.class.opcode == Op::Phi)
+        .cloned()
+        .collect();
     let pl = {
         // The outside predecessor label: the phi operand label that is not the continue label.
         let cl = l.functions[fi].headers[&hl].continue_target.unwrap();
-        hphis.first().and_then(|p| [id_op(p, 1), id_op(p, 3)].into_iter().flatten().find(|&x| x != cl))
+        hphis.first().and_then(|p| {
+            [id_op(p, 1), id_op(p, 3)]
+                .into_iter()
+                .flatten()
+                .find(|&x| x != cl)
+        })
     };
     // Per-iteration constants.
     let mut consts_k: Vec<u32> = Vec::with_capacity(n + 1);
@@ -432,7 +550,11 @@ fn one(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> Option<()> {
     for k in 0..=n {
         let mut lm = HashMap::new();
         let mut vm = HashMap::new();
-        let blocks_k: Vec<usize> = if k < n { f.blocks.clone() } else { check.clone() };
+        let blocks_k: Vec<usize> = if k < n {
+            f.blocks.clone()
+        } else {
+            check.clone()
+        };
         for &b in &blocks_k {
             let ob = orig_of(b);
             lm.insert(b, if k == 0 && b == f.h { hl } else { fresh_id(l) });
@@ -444,7 +566,11 @@ fn one(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> Option<()> {
                 if Some(r) == f.dead_cond {
                     continue;
                 }
-                if let Induction::Var { var, ref load_after } = f.induction {
+                if let Induction::Var {
+                    var,
+                    ref load_after,
+                } = f.induction
+                {
                     if inst.class.opcode == Op::Load && id_op(inst, 0) == Some(var) {
                         vm.insert(r, consts_k[k + usize::from(load_after.contains(&r))]);
                         continue;
@@ -463,7 +589,12 @@ fn one(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> Option<()> {
             let v = if matches!(f.induction, Induction::Phi { phi } if phi == pid) {
                 consts_k[k]
             } else {
-                let (v0, l0, v1, _l1) = (id_op(p, 0).unwrap(), id_op(p, 1).unwrap(), id_op(p, 2).unwrap(), id_op(p, 3).unwrap());
+                let (v0, l0, v1, _l1) = (
+                    id_op(p, 0).unwrap(),
+                    id_op(p, 1).unwrap(),
+                    id_op(p, 2).unwrap(),
+                    id_op(p, 3).unwrap(),
+                );
                 let (init_v, next_v) = if Some(l0) == pl { (v0, v1) } else { (v1, v0) };
                 if k == 0 {
                     init_v
@@ -478,7 +609,11 @@ fn one(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> Option<()> {
     let mut new_blocks: Vec<Block> = Vec::new();
     let mut decor_pairs: Vec<(u32, u32)> = Vec::new();
     for k in 0..=n {
-        let blocks_k: Vec<usize> = if k < n { f.blocks.clone() } else { check.clone() };
+        let blocks_k: Vec<usize> = if k < n {
+            f.blocks.clone()
+        } else {
+            check.clone()
+        };
         // Remap for this iteration.
         let mut map: HashMap<u32, u32> = vals[k].clone();
         for (&b, &lab) in &labels[k] {
@@ -490,10 +625,18 @@ fn one(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> Option<()> {
         for &b in &blocks_k {
             let ob = orig_of(b);
             let mut nb = Block::new();
-            nb.label = Some(Instruction::new(Op::Label, None, Some(labels[k][&b]), vec![]));
+            nb.label = Some(Instruction::new(
+                Op::Label,
+                None,
+                Some(labels[k][&b]),
+                vec![],
+            ));
             for inst in &ob.instructions {
                 let op = inst.class.opcode;
-                if op == Op::LoopMerge || (b == f.h && op == Op::Phi) || (inst.result_id.is_some() && inst.result_id == f.dead_cond) {
+                if op == Op::LoopMerge
+                    || (b == f.h && op == Op::Phi)
+                    || (inst.result_id.is_some() && inst.result_id == f.dead_cond)
+                {
                     continue;
                 }
                 if let Induction::Var { var, .. } = f.induction {
@@ -503,7 +646,12 @@ fn one(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> Option<()> {
                 }
                 if b == f.x && op == Op::BranchConditional {
                     let target = if k < n { map[&f.b0] } else { ml };
-                    nb.instructions.push(Instruction::new(Op::Branch, None, None, vec![Operand::IdRef(target)]));
+                    nb.instructions.push(Instruction::new(
+                        Op::Branch,
+                        None,
+                        None,
+                        vec![Operand::IdRef(target)],
+                    ));
                     continue;
                 }
                 let mut c = inst.clone();
