@@ -2,28 +2,51 @@
 
 #include <cstdarg>
 #include <cstdio>
+#if defined(SHADERLAB_BUCK)
+#include <xplat/graphics/igl/public/src/igl/Core.h>
+#else
+#include <igl/Core.h> // @manual
+#endif
 #include <map>
 #include <mutex>
-#include <regex>
-
-#include <igl/Common.h>
 
 namespace shaderlab::validation {
 
 namespace {
 
-std::mutex gMutex;
-std::vector<Entry> gEntries;
-std::map<std::string, size_t> gIndex; // normalized key -> index in gEntries
-int gErrors = 0;
-int gWarnings = 0;
-bool gVerbose = false;
-IGLLogHandlerFunc gPrevious = nullptr;
+struct CaptureState {
+  std::mutex mutex;
+  std::vector<Entry> entries;
+  std::map<std::string, size_t> index;
+  int errors = 0;
+  int warnings = 0;
+  bool verbose = false;
+};
+
+CaptureState& captureState() {
+  // Vulkan log callbacks may outlive normal static-object teardown.
+  static auto* capture = new CaptureState;
+  return *capture;
+}
 
 std::string normalizeKey(const std::string& s) {
-  // Handles and pointers differ between otherwise identical messages.
-  static const std::regex hexRe("0x[0-9a-fA-F]+");
-  return std::regex_replace(s, hexRe, "0x*");
+  const auto isHex = [](char c) {
+    return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+  };
+  std::string normalized;
+  normalized.reserve(s.size());
+  for (size_t i = 0; i < s.size();) {
+    if (s[i] == '0' && s.size() - i >= 3 && s[i + 1] == 'x' && isHex(s[i + 2])) {
+      normalized += "0x*";
+      i += 2;
+      while (i < s.size() && isHex(s[i])) {
+        ++i;
+      }
+    } else {
+      normalized.push_back(s[i++]);
+    }
+  }
+  return normalized;
 }
 
 void record(std::string msg) {
@@ -54,14 +77,15 @@ void record(std::string msg) {
     msg.pop_back();
   }
   const std::string key = normalizeKey(msg);
-  std::lock_guard<std::mutex> lock(gMutex);
-  (isError ? gErrors : gWarnings)++;
-  const auto it = gIndex.find(key);
-  if (it == gIndex.end()) {
-    gIndex[key] = gEntries.size();
-    gEntries.push_back({msg, 1, isError});
+  auto& capture = captureState();
+  std::lock_guard<std::mutex> lock(capture.mutex);
+  (isError ? capture.errors : capture.warnings)++;
+  const auto it = capture.index.find(key);
+  if (it == capture.index.end()) {
+    capture.index[key] = capture.entries.size();
+    capture.entries.push_back({msg, 1, isError});
   } else {
-    gEntries[it->second].count++;
+    capture.entries[it->second].count++;
   }
 }
 
@@ -84,8 +108,9 @@ int handler(IGLLogLevel level, const char* format, va_list ap) {
     fprintf(stderr, "[validation] %s\n", msg.c_str());
     return needed;
   }
-  if (level != IGLLogInfo || gVerbose) {
-    fprintf(stderr, "[igl%s] %s",
+  if (level != IGLLogInfo || captureState().verbose) {
+    fprintf(stderr,
+            "[igl%s] %s",
             level == IGLLogError ? " error" : (level == IGLLogWarning ? " warning" : ""),
             msg.c_str());
     if (msg.empty() || msg.back() != '\n') {
@@ -98,14 +123,15 @@ int handler(IGLLogLevel level, const char* format, va_list ap) {
 } // namespace
 
 void install(bool verbose) {
-  gVerbose = verbose;
-  gPrevious = IGLLogGetHandler();
+  captureState().verbose = verbose;
   IGLLogSetHandler(&handler);
 }
 
 Summary summary() {
-  std::lock_guard<std::mutex> lock(gMutex);
-  return Summary{gErrors, gWarnings, gEntries};
+  auto& capture = captureState();
+  std::lock_guard<std::mutex> lock(capture.mutex);
+  return Summary{
+      .errors = capture.errors, .warnings = capture.warnings, .messages = capture.entries};
 }
 
 } // namespace shaderlab::validation

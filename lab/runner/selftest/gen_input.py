@@ -1,9 +1,10 @@
-#!/usr/bin/env python
 """gen_input.py <out.npy> <W> <H> [RGBA32F|RGBA8|RGBA16F]
 Writes the selftest gradient: R = x/(W-1), G = y/(H-1), B = 0.5, A = 1, float32 HxWx4, row 0 = top.
 With a format, the values are quantized to it the way `lab gen-inputs` does (8-bit unorm rounding / f16 rounding), so
 the file holds exactly what a texture of that format stores and a copy through such a texture must return it."""
+
 import sys
+
 import numpy as np
 
 out, W, H = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])

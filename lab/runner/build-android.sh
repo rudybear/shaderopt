@@ -19,7 +19,12 @@ cmake -G Ninja -S "$HERE" -B "$BUILD" \
 ninja -C "$BUILD" shaderlab-runner
 # The NDK toolchain links with -g: keep the symbols next to the binary (ndk-stack on tombstones) and push the
 # stripped one (~5 MB instead of ~55 MB).
-STRIP="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+case "$(uname -s)" in
+  Linux) HOST_TAG=linux-x86_64 ;;
+  Darwin) HOST_TAG=darwin-x86_64 ;;   # the macOS NDK ships universal binaries under this tag
+  *) echo "unsupported NDK host: $(uname -s)"; exit 1 ;;
+esac
+STRIP="$NDK/toolchains/llvm/prebuilt/$HOST_TAG/bin/llvm-strip"
 cp -f "$BUILD/shaderlab-runner" "$BUILD/shaderlab-runner.dbg"
 "$STRIP" --strip-unneeded "$BUILD/shaderlab-runner"
 echo

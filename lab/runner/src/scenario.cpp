@@ -1,15 +1,18 @@
 #include "scenario.h"
 
+#include "formats.h"
+
 #include <filesystem>
 #include <fstream>
+#include <nlohmann/json.hpp>
 #include <set>
 #include <sstream>
 #include <stdexcept>
-
-#include <nlohmann/json.hpp>
+#if defined(SHADERLAB_BUCK)
+#include <tomlplusplus/toml.hpp>
+#else
 #include <toml.hpp>
-
-#include "formats.h"
+#endif
 
 namespace shaderlab {
 
@@ -35,17 +38,26 @@ namespace {
   throw std::runtime_error(what);
 }
 
+void requireName(const std::string& name, const std::string& context) {
+  const bool drive = name.size() >= 2 && name[1] == ':' &&
+                     ((name[0] >= 'A' && name[0] <= 'Z') || (name[0] >= 'a' && name[0] <= 'z'));
+  if (name.empty() || name == "." || name == ".." || name.find('/') != std::string::npos ||
+      name.find('\\') != std::string::npos || name.find('\0') != std::string::npos || drive) {
+    fail(context + ": unsafe filesystem identifier");
+  }
+}
+
 UniformValue parseUniform(const std::string& pass, const std::string& name, const toml::node& n) {
   UniformValue v;
   if (n.is_integer()) {
     v.kind = UniformValue::Kind::Int;
-    v.values = {static_cast<double>(n.value<int64_t>().value())};
+    v.values = {static_cast<double>(n.as_integer()->get())};
     v.allIntegers = true;
     return v;
   }
   if (n.is_floating_point()) {
     v.kind = UniformValue::Kind::Float;
-    v.values = {n.value<double>().value()};
+    v.values = {n.as_floating_point()->get()};
     return v;
   }
   if (n.is_array()) {
@@ -53,12 +65,17 @@ UniformValue parseUniform(const std::string& pass, const std::string& name, cons
     v.allIntegers = true;
     for (const auto& e : arr) {
       if (e.is_integer()) {
-        v.values.push_back(static_cast<double>(e.value<int64_t>().value()));
+        v.values.push_back(static_cast<double>(e.as_integer()->get()));
       } else if (e.is_floating_point()) {
-        v.values.push_back(e.value<double>().value());
+        v.values.push_back(e.as_floating_point()->get());
         v.allIntegers = false;
       } else {
-        fail("scenario pass '" + pass + "': uniform '" + name + "' array must contain numbers");
+        std::string message = "scenario pass '";
+        message += pass;
+        message += "': uniform '";
+        message += name;
+        message += "' array must contain numbers";
+        fail(message);
       }
     }
     if (v.values.size() >= 2 && v.values.size() <= 4) {
@@ -102,6 +119,7 @@ Scenario loadScenario(const std::string& path) {
     fail("scenario " + path + ": missing [scenario] table");
   }
   s.name = req<std::string>(*sc, "name", "[scenario]");
+  requireName(s.name, "[scenario].name");
   s.split = (*sc)["split"].value_or(std::string("train"));
   const int64_t w = req<int64_t>(*sc, "width", "[scenario]");
   const int64_t h = req<int64_t>(*sc, "height", "[scenario]");
@@ -119,6 +137,7 @@ Scenario loadScenario(const std::string& path) {
       }
       InputDesc in;
       in.name = req<std::string>(*it, "name", "[[inputs]]");
+      requireName(in.name, "[[inputs]].name");
       in.format = (*it)["format"].value_or(std::string("RGBA32F"));
       try {
         lookupFormat(in.format); // same accepted set as pass outputs
@@ -141,11 +160,13 @@ Scenario loadScenario(const std::string& path) {
     }
     PassDesc p;
     p.name = req<std::string>(*pt, "name", "[[passes]]");
+    requireName(p.name, "[[passes]].name");
     const std::string ctx = "[[passes]] '" + p.name + "'";
     if (!seen.insert(p.name).second) {
       fail(ctx + ": duplicate pass name");
     }
     p.shader = req<std::string>(*pt, "shader", ctx);
+    requireName(p.shader, ctx + ".shader");
     if (const toml::table* st = (*pt)["samplers"].as_table()) {
       for (const auto& [k, v] : *st) {
         const auto sv = v.value<std::string>();
@@ -191,6 +212,7 @@ Scenario loadScenario(const std::string& path) {
     if (const toml::array* outs = (*q)["outputs"].as_array()) {
       for (const auto& o : *outs) {
         if (const auto sv = o.value<std::string>()) {
+          requireName(*sv, "[quality].outputs");
           s.qualityOutputs.push_back(*sv);
         }
       }
@@ -224,6 +246,7 @@ Job loadJob(const std::string& jobJsonPath) {
     job.schema = j.at("schema").get<int>();
     job.scenarioPath = rel(j.at("scenario").get<std::string>());
     job.variantId = j.at("variant_id").get<std::string>();
+    requireName(job.variantId, "job.json.variant_id");
     for (const auto& [k, v] : j.at("passes").items()) {
       job.passes[k] = rel(v.get<std::string>());
     }
@@ -289,8 +312,14 @@ void validateJob(const Job& job, const Scenario& scenario) {
   for (const auto& p : scenario.passes) {
     for (const auto& [sname, src] : p.samplers) {
       if (!available.count(src)) {
-        fail("scenario pass '" + p.name + "': sampler '" + sname + "' refers to '" + src +
-             "', which is neither an input nor an earlier pass");
+        std::string message = "scenario pass '";
+        message += p.name;
+        message += "': sampler '";
+        message += sname;
+        message += "' refers to '";
+        message += src;
+        message += "', which is neither an input nor an earlier pass";
+        fail(message);
       }
     }
     available.insert(p.name);

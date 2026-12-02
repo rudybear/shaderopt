@@ -9,9 +9,11 @@ File formats: `lab/CONTRACTS.md`.
 
 ```
 cd lab/runner
-cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release     # -DIGL_DIR=... if IGL is not at ~/sources/igl
+cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release     # IGL_DIR env or -DIGL_DIR=... if IGL is not next to this repo
 ninja -C build shaderlab-runner
 ```
+
+For CMake, a relative `IGL_DIR` environment override is resolved from the runner source directory; an absolute path is recommended when sharing commands across working directories. The selftest's environment tool paths are caller-relative, like other shell paths.
 
 The project `add_subdirectory`s the IGL checkout (`IGL_WITH_VULKAN=ON`, everything else off,
 `IGL_DEPLOY_DEPS=OFF`, `IGL_ENFORCE_LOGS=ON`) and builds IGL, IGL's glslang and the runner into
@@ -50,10 +52,10 @@ build/shaderlab-runner --job <dir>/job.json --out <result_dir> [--device N] [--n
 - `--info [--device N] [--no-validation]` opens the device like a run and prints
   `{ok, device, devices, notes, state, tools, os}` as JSON on stdout, no job needed (used by
   `lab android devices`).
-- `--no-validation` skips `VK_LAYER_KHRONOS_validation`. `--verbose` / `SHADERLAB_VERBOSE=1` also
-  forwards IGL's informational logs to stderr.
+- `--no-validation` explicitly requests an unchecked run. Otherwise device creation fails if `VK_LAYER_KHRONOS_validation` is not active, rather than treating missing validation as a passing run. `device.validation_layer_active` reports the resolved state. `--verbose` / `SHADERLAB_VERBOSE=1` also forwards IGL's informational logs to stderr.
 - Selftest on the real GPU: `selftest/run_selftest.sh` (compiles with the pinned glslang, validates
-  with spirv-val, builds job bundles, runs, checks with numpy).
+  with spirv-val, builds job bundles, runs, checks with numpy). Tool paths default to the repo layout;
+  override with `IGL_DIR`, `LAB_GLSLANG`, `LAB_SPIRV_VAL`, `LAB_RUNNER`, `LAB_PYTHON`.
 
 ## Design
 
@@ -84,6 +86,8 @@ build/shaderlab-runner --job <dir>/job.json --out <result_dir> [--device N] [--n
   block at set 0, so the runner rewrites the `DescriptorSet` decoration of every `Uniform` /
   `StorageBuffer` variable to 1 before creating the module (a decoration-only patch: no codegen
   change; reflection runs on the unpatched module). The patch is reported in `notes`.
+- Shader modules are capped at 16 MiB and read directly into aligned words after validating the file size. A size change, partial read, invalid magic or non-word-aligned length is an error.
+- Uniform blocks are capped at 64 KiB before allocation. Every scalar, integer, vector and matrix write is checked against the allocated byte range; reflected offsets never authorize out-of-range writes.
 - **Textures.** Inputs are `.npy` float32 HxWx4 uploaded as `RGBA_F32` sampled textures via
   `ITexture::upload`. Sampler state: linear/linear, no mips, clamp-to-edge; `sampler = "nearest"`
   switches to nearest.

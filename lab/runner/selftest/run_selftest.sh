@@ -6,10 +6,14 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RUNNER_DIR="$(dirname "$HERE")"
 BUILD="$RUNNER_DIR/build"
 RUNNER="$BUILD/shaderlab-runner"
-WORK="$BUILD/selftest"
-PY=/home/rudybear/sources/shaderopt/.venv/bin/python
-GLSLANG=/home/rudybear/sources/igl/third-party/deps/src/glslang/build/StandAlone/glslang
-SPIRV_VAL=/home/rudybear/sources/igl/third-party/deps/src/glslang/build/External/spirv-tools/tools/spirv-val
+WORK="${LAB_SELFTEST_OUT:-$BUILD/selftest}"
+REPO="$(cd "$RUNNER_DIR/../.." && pwd)"
+IGL_DIR="${IGL_DIR:-$(cd "$REPO/.." && pwd)/igl}"   # IGL cloned next to this repo (lab/TOOLS.md pin)
+PY="${LAB_PYTHON:-$REPO/.venv/bin/python}"
+GLSLANG="${LAB_GLSLANG:-$IGL_DIR/third-party/deps/src/glslang/build/StandAlone/glslang}"
+SPIRV_VAL="${LAB_SPIRV_VAL:-$IGL_DIR/third-party/deps/src/glslang/build/External/spirv-tools/tools/spirv-val}"
+SPIRV_OPT="${LAB_SPIRV_OPT:-$IGL_DIR/third-party/deps/src/glslang/build/External/spirv-tools/tools/spirv-opt}"
+RUNNER="${LAB_RUNNER:-$RUNNER}"
 W=256; H=128
 SAMPLES=5; ITER=4; WARMUP=2
 INFLIGHT=${INFLIGHT:-3}   # command buffers in flight (job.json inflight); INFLIGHT=1 tests submit-then-wait
@@ -19,14 +23,15 @@ EXTRA_ARGS=("$@")
 mkdir -p "$WORK"
 
 echo "== compile + validate shaders"
-# NOTE: not -g0. glslang -g0 strips OpName, and the runner binds samplers and uniform members by
-# name (CONTRACTS.md), so the SPIR-V must keep its debug names. The g0 case below proves the runner
-# reports this clearly instead of guessing.
+# NOTE: not -g0. Stripping debug info removes OpName, and the runner binds samplers and uniform
+# members by name (CONTRACTS.md), so the SPIR-V must keep its debug names. The g0 case below proves
+# the runner reports this clearly instead of guessing. It strips with spirv-opt --strip-debug, the
+# pass glslang -g0 runs only when glslang is built with its optimizer.
 for s in copy copy_ubo; do
   "$GLSLANG" -V -o "$WORK/$s.spv" "$HERE/$s.frag"
   "$SPIRV_VAL" "$WORK/$s.spv" && echo "spirv-val ok: $s.spv"
 done
-"$GLSLANG" -V -g0 -o "$WORK/copy_g0.spv" "$HERE/copy.frag"
+"$SPIRV_OPT" --strip-debug "$WORK/copy.spv" -o "$WORK/copy_g0.spv"
 "$SPIRV_VAL" "$WORK/copy_g0.spv" && echo "spirv-val ok: copy_g0.spv (names stripped)"
 
 echo "== input"
@@ -39,7 +44,7 @@ run_case() { # name scenario spvname mode [input.npy]
   local name=$1 scenario=$2 spv=$3 mode=$4 src=${5:-$WORK/src.npy}
   echo; echo "== case $name"
   "$PY" "$HERE/make_job.py" "$WORK/$name/job" "$HERE/$scenario" "$src" "copy=$WORK/$spv.spv" \
-      --samples $SAMPLES --iterations $ITER --warmup $WARMUP --inflight $INFLIGHT >/dev/null
+      --samples "$SAMPLES" --iterations "$ITER" --warmup "$WARMUP" --inflight "$INFLIGHT" >/dev/null
   set +e
   "$RUNNER" --job "$WORK/$name/job/job.json" --out "$WORK/$name/result" "${EXTRA_ARGS[@]}"
   local rc=$?

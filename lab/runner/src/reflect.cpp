@@ -1,11 +1,9 @@
 #include "reflect.h"
 
-#include <cstring>
 #include <fstream>
 #include <set>
-#include <stdexcept>
-
 #include <spirv_reflect.h>
+#include <stdexcept>
 
 namespace shaderlab {
 
@@ -14,14 +12,26 @@ std::vector<uint32_t> readSpirv(const std::string& path) {
   if (!f) {
     throw std::runtime_error("cannot open SPIR-V " + path);
   }
-  std::vector<char> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-  if (bytes.size() < 20 || bytes.size() % 4 != 0) {
-    throw std::runtime_error(path + ": not a SPIR-V module (size " + std::to_string(bytes.size()) +
-                             ")");
+  constexpr size_t kMaxSpirvBytes = 16 * 1024 * 1024;
+  f.seekg(0, std::ios::end);
+  const auto end = f.tellg();
+  if (end < 0) {
+    throw std::runtime_error(path + ": cannot determine SPIR-V size");
   }
-  std::vector<uint32_t> words(bytes.size() / 4);
-  std::memcpy(words.data(), bytes.data(), bytes.size());
-  if (words[0] != 0x07230203u) {
+  const auto size = static_cast<uint64_t>(end);
+  if (size > kMaxSpirvBytes) {
+    throw std::runtime_error(path + ": SPIR-V exceeds 16 MiB limit");
+  }
+  if (size < 5 * sizeof(uint32_t) || size % sizeof(uint32_t) != 0) {
+    throw std::runtime_error(path + ": not a SPIR-V module (size " + std::to_string(size) + ")");
+  }
+  std::vector<uint32_t> words(size / sizeof(uint32_t));
+  f.seekg(0, std::ios::beg);
+  f.read(reinterpret_cast<char*>(words.data()), static_cast<std::streamsize>(size));
+  if (!f || f.peek() != std::char_traits<char>::eof()) {
+    throw std::runtime_error(path + ": SPIR-V size changed or read failed");
+  }
+  if (words[0] != SpvMagicNumber) {
     throw std::runtime_error(path + ": bad SPIR-V magic");
   }
   return words;
@@ -95,6 +105,11 @@ ShaderInterface reflectFragment(const std::vector<uint32_t>& words, const std::s
     throw std::runtime_error(label + ": SPIRV-Reflect failed with code " + std::to_string(r));
   }
   struct Guard {
+    explicit Guard(SpvReflectShaderModule* module) : m(module) {}
+    Guard(const Guard&) = delete;
+    Guard& operator=(const Guard&) = delete;
+    Guard(Guard&&) = delete;
+    Guard& operator=(Guard&&) = delete;
     SpvReflectShaderModule* m;
     ~Guard() {
       spvReflectDestroyShaderModule(m);
@@ -124,7 +139,7 @@ ShaderInterface reflectFragment(const std::vector<uint32_t>& words, const std::s
       si.samplers.push_back({b->name ? b->name : "", b->set, b->binding});
     } else if (b->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
       if (si.block.present) {
-        si.otherDescriptors.push_back("more than one uniform block");
+        si.otherDescriptors.emplace_back("more than one uniform block");
         continue;
       }
       si.block.present = true;
@@ -172,44 +187,41 @@ ShaderInterface reflectFragment(const std::vector<uint32_t>& words, const std::s
     si.inputLocations.push_back(v->location);
   }
   if (mod.push_constant_block_count > 0) {
-    si.otherDescriptors.push_back("push constants are not allowed (CONTRACTS.md)");
+    si.otherDescriptors.emplace_back("push constants are not allowed (CONTRACTS.md)");
   }
   return si;
 }
 
 uint32_t patchBufferDescriptorSets(std::vector<uint32_t>& words, uint32_t targetSet) {
-  constexpr uint32_t kOpVariable = 59;
-  constexpr uint32_t kOpDecorate = 71;
-  constexpr uint32_t kDecorationDescriptorSet = 34;
-  constexpr uint32_t kStorageClassUniform = 2;
-  constexpr uint32_t kStorageClassStorageBuffer = 12;
-
   std::set<uint32_t> bufferVars;
   for (size_t i = 5; i < words.size();) {
-    const uint32_t op = words[i] & 0xffffu;
-    const uint32_t len = words[i] >> 16;
+    const uint32_t op = words[i] & SpvOpCodeMask;
+    const uint32_t len = words[i] >> SpvWordCountShift;
     if (len == 0 || i + len > words.size()) {
       throw std::runtime_error("malformed SPIR-V instruction stream");
     }
-    if (op == kOpVariable && len >= 4) {
+    if (op == SpvOpVariable && len >= 4) {
       const uint32_t sc = words[i + 3];
-      if (sc == kStorageClassUniform || sc == kStorageClassStorageBuffer) {
+      if (sc == SpvStorageClassUniform || sc == SpvStorageClassStorageBuffer) {
         bufferVars.insert(words[i + 2]);
       }
     }
     i += len;
   }
   uint32_t changed = 0;
+  // The first pass validates every instruction length; this pass changes only decoration operands.
+  // NOLINTBEGIN(facebook-hte-ParameterUncheckedArrayBounds)
   for (size_t i = 5; i < words.size();) {
-    const uint32_t op = words[i] & 0xffffu;
-    const uint32_t len = words[i] >> 16;
-    if (op == kOpDecorate && len >= 4 && words[i + 2] == kDecorationDescriptorSet &&
+    const uint32_t op = words[i] & SpvOpCodeMask;
+    const uint32_t len = words[i] >> SpvWordCountShift;
+    if (op == SpvOpDecorate && len >= 4 && words[i + 2] == SpvDecorationDescriptorSet &&
         bufferVars.count(words[i + 1]) && words[i + 3] != targetSet) {
       words[i + 3] = targetSet;
       ++changed;
     }
     i += len;
   }
+  // NOLINTEND(facebook-hte-ParameterUncheckedArrayBounds)
   return changed;
 }
 
