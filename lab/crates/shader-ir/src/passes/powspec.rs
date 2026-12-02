@@ -3,12 +3,24 @@
 //! `pow` is undefined for negative `x` while the products are defined; this only widens the
 //! defined domain. `exp(log(x)*c)` is untouched. The rewritten instruction keeps its id.
 
-use super::consts;
-use super::{describe, fresh_id, glsl_op, id_op, remove_defs, replace_uses, Class, EditOp, Opts};
-use crate::lift::Lifted;
-use rspirv::dr::{Instruction, Operand};
-use spirv::{GLOp, Op};
 use std::collections::HashSet;
+
+use rspirv::dr::Instruction;
+use rspirv::dr::Operand;
+use spirv::GlslStd450Op;
+use spirv::Op;
+
+use super::Class;
+use super::EditOp;
+use super::Opts;
+use super::consts;
+use super::describe;
+use super::fresh_id;
+use super::glsl_op;
+use super::id_op;
+use super::remove_defs;
+use super::replace_uses;
+use crate::lift::Lifted;
 
 enum Kind {
     Square,
@@ -25,15 +37,19 @@ pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
     for (fi, f) in l.module.functions.iter().enumerate() {
         for (bi, b) in f.blocks.iter().enumerate() {
             for (ii, inst) in b.instructions.iter().enumerate() {
-                if glsl_op(l, inst) != Some(GLOp::Pow) {
+                if glsl_op(l, inst) != Some(GlslStd450Op::Pow) {
                     continue;
                 }
                 let Some(id) = inst.result_id else { continue };
                 if !opts.allows(id) {
                     continue;
                 }
-                let (Some(x), Some(e)) = (id_op(inst, 2), id_op(inst, 3)) else { continue };
-                let Some(ev) = consts::read(l, e) else { continue };
+                let (Some(x), Some(e)) = (id_op(inst, 2), id_op(inst, 3)) else {
+                    continue;
+                };
+                let Some(ev) = consts::read(l, e) else {
+                    continue;
+                };
                 let kind = if ev.is_splat_f(2.0) {
                     Kind::Square
                 } else if ev.is_splat_f(0.5) {
@@ -51,7 +67,18 @@ pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
                     Kind::One => format!("%{x}"),
                     Kind::Cube => format!("OpFMul (OpFMul %{x} %{x}) %{x}"),
                 };
-                edits.push((fi, bi, ii, id, kind, format!("{} (e = {}) -> {what}", describe(l, inst), consts::fmt_cv(&ev))));
+                edits.push((
+                    fi,
+                    bi,
+                    ii,
+                    id,
+                    kind,
+                    format!(
+                        "{} (e = {}) -> {what}",
+                        describe(l, inst),
+                        consts::fmt_cv(&ev)
+                    ),
+                ));
             }
         }
     }
@@ -68,8 +95,12 @@ pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
         let x = id_op(&inst, 2).unwrap();
         let replaced_by = match kind {
             Kind::Square => {
-                l.module.functions[fi].blocks[bi].instructions[ii] =
-                    Instruction::new(Op::FMul, Some(ty), Some(id), vec![Operand::IdRef(x), Operand::IdRef(x)]);
+                l.module.functions[fi].blocks[bi].instructions[ii] = Instruction::new(
+                    Op::FMul,
+                    Some(ty),
+                    Some(id),
+                    vec![Operand::IdRef(x), Operand::IdRef(x)],
+                );
                 Some(id)
             }
             Kind::Sqrt => {
@@ -77,7 +108,11 @@ pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
                     Op::ExtInst,
                     Some(ty),
                     Some(id),
-                    vec![Operand::IdRef(set), Operand::LiteralExtInstInteger(GLOp::Sqrt as u32), Operand::IdRef(x)],
+                    vec![
+                        Operand::IdRef(set),
+                        Operand::LiteralExtInstInteger(GlslStd450Op::Sqrt as u32),
+                        Operand::IdRef(x),
+                    ],
                 );
                 Some(id)
             }
@@ -88,14 +123,30 @@ pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> usize {
             }
             Kind::Cube => {
                 let t = fresh_id(l);
-                let sq = Instruction::new(Op::FMul, Some(ty), Some(t), vec![Operand::IdRef(x), Operand::IdRef(x)]);
+                let sq = Instruction::new(
+                    Op::FMul,
+                    Some(ty),
+                    Some(t),
+                    vec![Operand::IdRef(x), Operand::IdRef(x)],
+                );
                 let insts = &mut l.module.functions[fi].blocks[bi].instructions;
-                insts[ii] = Instruction::new(Op::FMul, Some(ty), Some(id), vec![Operand::IdRef(t), Operand::IdRef(x)]);
+                insts[ii] = Instruction::new(
+                    Op::FMul,
+                    Some(ty),
+                    Some(id),
+                    vec![Operand::IdRef(t), Operand::IdRef(x)],
+                );
                 insts.insert(ii, sq);
                 Some(id)
             }
         };
-        ops.push(EditOp { pass: "powspec", class: Class::Ulp, target: id, replaced_by, detail });
+        ops.push(EditOp {
+            pass: "powspec",
+            class: Class::Ulp,
+            target: id,
+            replaced_by,
+            detail,
+        });
     }
     remove_defs(l, &removed);
     l.reanalyze().expect("reanalyze after powspec");

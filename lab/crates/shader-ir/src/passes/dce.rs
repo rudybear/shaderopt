@@ -2,10 +2,22 @@
 //! variables that are only stored to (together with their stores and access chains).
 //! Interface variables (module-scope) are never touched. Ignores `--only-op`.
 
-use super::{describe, has_real_uses, id_op, inst_at, is_pure, real_uses, remove_defs, Class, EditOp, Opts};
-use crate::lift::{Lifted, Site};
-use spirv::Op;
 use std::collections::HashSet;
+
+use spirv::Op;
+
+use super::Class;
+use super::EditOp;
+use super::Opts;
+use super::describe;
+use super::has_real_uses;
+use super::id_op;
+use super::inst_at;
+use super::is_pure;
+use super::real_uses;
+use super::remove_defs;
+use crate::lift::Lifted;
+use crate::lift::Site;
 
 pub fn run(l: &mut Lifted, ops: &mut Vec<EditOp>, _opts: &Opts) -> usize {
     let mut total = 0;
@@ -83,7 +95,8 @@ fn round(l: &mut Lifted, ops: &mut Vec<EditOp>) -> usize {
     for f in &mut l.module.functions {
         for b in &mut f.blocks {
             b.instructions.retain(|i| {
-                !(i.class.opcode == Op::Store && id_op(i, 0).map_or(false, |p| stores.contains(&p) || removed.contains(&p)))
+                !(i.class.opcode == Op::Store
+                    && id_op(i, 0).is_some_and(|p| stores.contains(&p) || removed.contains(&p)))
             });
         }
     }
@@ -95,13 +108,21 @@ fn round(l: &mut Lifted, ops: &mut Vec<EditOp>) -> usize {
 /// True when every real use of pointer `p` is as the target of an `OpStore` or the base of an
 /// access chain that is itself only stored to. Collects the chain ids and the pointers stored
 /// through.
-fn only_stored(l: &Lifted, p: u32, chain: &mut Vec<u32>, stores: &mut Vec<u32>, depth: usize) -> bool {
+fn only_stored(
+    l: &Lifted,
+    p: u32,
+    chain: &mut Vec<u32>,
+    stores: &mut Vec<u32>,
+    depth: usize,
+) -> bool {
     if depth > 8 {
         return false;
     }
     let mut any = false;
     for site in real_uses(l, p) {
-        let Some(inst) = inst_at(l, *site) else { return false };
+        let Some(inst) = inst_at(l, *site) else {
+            return false;
+        };
         if !matches!(site, Site::Inst(..)) {
             return false;
         }
@@ -114,7 +135,12 @@ fn only_stored(l: &Lifted, p: u32, chain: &mut Vec<u32>, stores: &mut Vec<u32>, 
             }
             Op::AccessChain | Op::InBoundsAccessChain if id_op(inst, 0) == Some(p) => {
                 let c = inst.result_id.unwrap();
-                if inst.operands.iter().skip(1).any(|o| o.id_ref_any() == Some(p)) {
+                if inst
+                    .operands
+                    .iter()
+                    .skip(1)
+                    .any(|o| o.id_ref_any() == Some(p))
+                {
                     return false;
                 }
                 if !only_stored(l, c, chain, stores, depth + 1) {

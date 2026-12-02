@@ -1,11 +1,13 @@
 //! Control-flow graph and dominator tree of one function (Cooper/Harvey/Kennedy iterative
 //! algorithm over a reverse postorder).
 
-use super::id_op;
-use crate::lift::Lifted;
+use std::collections::HashMap;
+
 use rspirv::dr;
 use spirv::Op;
-use std::collections::HashMap;
+
+use super::id_op;
+use crate::lift::Lifted;
 
 pub struct Cfg {
     /// Block labels in module order.
@@ -21,11 +23,18 @@ pub struct Cfg {
 
 /// Successor labels of a block's terminator.
 pub fn successor_labels(b: &dr::Block) -> Vec<u32> {
-    let Some(t) = b.instructions.last() else { return vec![] };
+    let Some(t) = b.instructions.last() else {
+        return vec![];
+    };
     match t.class.opcode {
         Op::Branch => id_op(t, 0).into_iter().collect(),
         Op::BranchConditional => [id_op(t, 1), id_op(t, 2)].into_iter().flatten().collect(),
-        Op::Switch => t.operands.iter().skip(1).filter_map(|o| o.id_ref_any()).collect(),
+        Op::Switch => t
+            .operands
+            .iter()
+            .skip(1)
+            .filter_map(|o| o.id_ref_any())
+            .collect(),
         _ => vec![],
     }
 }
@@ -33,7 +42,11 @@ pub fn successor_labels(b: &dr::Block) -> Vec<u32> {
 impl Cfg {
     pub fn build(l: &Lifted, fi: usize) -> Cfg {
         let f = &l.module.functions[fi];
-        let labels: Vec<u32> = f.blocks.iter().map(|b| b.label.as_ref().and_then(|x| x.result_id).unwrap_or(0)).collect();
+        let labels: Vec<u32> = f
+            .blocks
+            .iter()
+            .map(|b| b.label.as_ref().and_then(|x| x.result_id).unwrap_or(0))
+            .collect();
         let index: HashMap<u32, usize> = labels.iter().enumerate().map(|(i, x)| (*x, i)).collect();
         let n = labels.len();
         let mut succ = vec![Vec::new(); n];
@@ -111,7 +124,14 @@ impl Cfg {
             }
             idom[0] = None;
         }
-        Cfg { labels, index, succ, pred, idom, rpo }
+        Cfg {
+            labels,
+            index,
+            succ,
+            pred,
+            idom,
+            rpo,
+        }
     }
 
     /// True when block `a` dominates block `b` (reflexive).

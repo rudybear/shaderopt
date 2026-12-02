@@ -21,14 +21,26 @@
 //! comes from the profiled scenarios; inputs outside it get the polynomial's extrapolation, and
 //! the lab's holdout scenarios are the check.
 
+use std::collections::BTreeMap;
+
+use anyhow::Result;
+use anyhow::anyhow;
+use anyhow::bail;
+use rspirv::dr::Instruction;
+use rspirv::dr::Operand;
+use spirv::GlslStd450Op;
+use spirv::Op;
+
+use super::Class;
+use super::EditOp;
 use super::consts;
-use super::{float_width, fresh_id, glsl_op, id_op, vector_shape, Class, EditOp};
+use super::float_width;
+use super::fresh_id;
+use super::glsl_op;
+use super::id_op;
+use super::vector_shape;
 use crate::analysis::Range;
 use crate::lift::Lifted;
-use anyhow::{anyhow, bail, Result};
-use rspirv::dr::{Instruction, Operand};
-use spirv::{GLOp, Op};
-use std::collections::BTreeMap;
 
 #[derive(Clone, Debug)]
 pub struct ApproxOpts {
@@ -40,7 +52,11 @@ pub struct ApproxOpts {
 
 impl Default for ApproxOpts {
     fn default() -> Self {
-        ApproxOpts { sites: Vec::new(), degree: (3, 7), max_rel_err: 1e-3 }
+        ApproxOpts {
+            sites: Vec::new(),
+            degree: (3, 7),
+            max_rel_err: 1e-3,
+        }
     }
 }
 
@@ -94,30 +110,69 @@ const TEST_POINTS: usize = 4096;
 const PADDING: f64 = 0.05;
 
 /// Runs the pass on the listed sites; returns one report per site (listed order).
-pub fn run(l: &mut Lifted, ranges: &BTreeMap<u32, Range>, opts: &ApproxOpts, ops: &mut Vec<EditOp>) -> Result<Vec<SiteReport>> {
+pub fn run(
+    l: &mut Lifted,
+    ranges: &BTreeMap<u32, Range>,
+    opts: &ApproxOpts,
+    ops: &mut Vec<EditOp>,
+) -> Result<Vec<SiteReport>> {
     let mut reports = Vec::new();
     // (site index into module, fit, report index)
-    let mut edits: Vec<((usize, usize, usize), Fit, GLOp)> = Vec::new();
+    let mut edits: Vec<((usize, usize, usize), Fit, GlslStd450Op)> = Vec::new();
     for &id in &opts.sites {
         let (site, inst) = match find_site(l, id) {
             Some(x) => x,
             None => {
-                reports.push(SiteReport { id, op: "?".into(), ty: "?".into(), range: None, degree: None, max_rel_err: None, status: "not a GLSL.std.450 instruction in a function body".into() });
+                reports.push(SiteReport {
+                    id,
+                    op: "?".into(),
+                    ty: "?".into(),
+                    range: None,
+                    degree: None,
+                    max_rel_err: None,
+                    status: "not a GLSL.std.450 instruction in a function body".into(),
+                });
                 continue;
             }
         };
         let inst = inst.clone();
-        let g = glsl_op(l, &inst).ok_or_else(|| anyhow!("%{id} is not a GLSL.std.450 instruction"))?;
+        let g =
+            glsl_op(l, &inst).ok_or_else(|| anyhow!("%{id} is not a GLSL.std.450 instruction"))?;
         let ty = inst.result_type.unwrap();
-        let mut rep = SiteReport { id, op: format!("{g:?}"), ty: l.type_name(ty), range: None, degree: None, max_rel_err: None, status: String::new() };
+        let mut rep = SiteReport {
+            id,
+            op: format!("{g:?}"),
+            ty: l.type_name(ty),
+            range: None,
+            degree: None,
+            max_rel_err: None,
+            status: String::new(),
+        };
         let skip = |rep: &mut SiteReport, why: String| rep.status = why;
-        if !matches!(g, GLOp::Exp | GLOp::Exp2 | GLOp::Log | GLOp::Log2 | GLOp::Pow | GLOp::Sin | GLOp::Cos | GLOp::Sqrt | GLOp::InverseSqrt) {
+        if !matches!(
+            g,
+            GlslStd450Op::Exp
+                | GlslStd450Op::Exp2
+                | GlslStd450Op::Log
+                | GlslStd450Op::Log2
+                | GlslStd450Op::Pow
+                | GlslStd450Op::Sin
+                | GlslStd450Op::Cos
+                | GlslStd450Op::Sqrt
+                | GlslStd450Op::InverseSqrt
+        ) {
             skip(&mut rep, format!("{g:?} is not an approximable op"));
             reports.push(rep);
             continue;
         }
         if float_width(l, ty) != Some(32) || vector_shape(l, ty).is_none() {
-            skip(&mut rep, format!("result type {} is not an f32 scalar/vector", l.type_name(ty)));
+            skip(
+                &mut rep,
+                format!(
+                    "result type {} is not an f32 scalar/vector",
+                    l.type_name(ty)
+                ),
+            );
             reports.push(rep);
             continue;
         }
@@ -128,12 +183,15 @@ pub fn run(l: &mut Lifted, ranges: &BTreeMap<u32, Range>, opts: &ApproxOpts, ops
         };
         // Pow: constant scalar/splat exponent in (0, 4].
         let mut exponent = 1.0;
-        if g == GLOp::Pow {
+        if g == GlslStd450Op::Pow {
             let e = id_op(&inst, 3).and_then(|e| consts::read(l, e));
             let c = e.as_ref().and_then(|cv| {
                 let comps = cv.comps();
                 let first = comps.first()?.as_f64()?;
-                comps.iter().all(|c| c.as_f64() == Some(first)).then_some(first)
+                comps
+                    .iter()
+                    .all(|c| c.as_f64() == Some(first))
+                    .then_some(first)
             });
             match c {
                 Some(c) if c > 0.0 && c <= 4.0 => exponent = c,
@@ -143,7 +201,10 @@ pub fn run(l: &mut Lifted, ranges: &BTreeMap<u32, Range>, opts: &ApproxOpts, ops
                     continue;
                 }
                 None => {
-                    skip(&mut rep, "Pow exponent is not a constant scalar/splat".into());
+                    skip(
+                        &mut rep,
+                        "Pow exponent is not a constant scalar/splat".into(),
+                    );
                     reports.push(rep);
                     continue;
                 }
@@ -151,7 +212,10 @@ pub fn run(l: &mut Lifted, ranges: &BTreeMap<u32, Range>, opts: &ApproxOpts, ops
             rep.op = format!("Pow(x, {})", fmt_g(exponent));
         }
         let Some(r) = ranges.get(&x) else {
-            skip(&mut rep, format!("operand %{x} has no range in ranges.json"));
+            skip(
+                &mut rep,
+                format!("operand %{x} has no range in ranges.json"),
+            );
             reports.push(rep);
             continue;
         };
@@ -161,7 +225,10 @@ pub fn run(l: &mut Lifted, ranges: &BTreeMap<u32, Range>, opts: &ApproxOpts, ops
             continue;
         }
         if r.nan > 0 || r.inf > 0 {
-            skip(&mut rep, format!("operand %{x} had {} NaN and {} inf samples", r.nan, r.inf));
+            skip(
+                &mut rep,
+                format!("operand %{x} had {} NaN and {} inf samples", r.nan, r.inf),
+            );
             reports.push(rep);
             continue;
         }
@@ -175,31 +242,41 @@ pub fn run(l: &mut Lifted, ranges: &BTreeMap<u32, Range>, opts: &ApproxOpts, ops
         };
         rep.range = Some((lo, hi));
         let f: Box<dyn Fn(f64) -> f64> = match g {
-            GLOp::Exp => Box::new(|x| x.exp()),
-            GLOp::Exp2 => Box::new(|x| x.exp2()),
-            GLOp::Log => Box::new(|x| x.ln()),
-            GLOp::Log2 => Box::new(|x| x.log2()),
-            GLOp::Sin => Box::new(|x| x.sin()),
-            GLOp::Cos => Box::new(|x| x.cos()),
-            GLOp::Sqrt => Box::new(|x| x.sqrt()),
-            GLOp::InverseSqrt => Box::new(|x| 1.0 / x.sqrt()),
-            GLOp::Pow => Box::new(move |x| x.powf(exponent)),
+            GlslStd450Op::Exp => Box::new(|x| x.exp()),
+            GlslStd450Op::Exp2 => Box::new(|x| x.exp2()),
+            GlslStd450Op::Log => Box::new(|x| x.ln()),
+            GlslStd450Op::Log2 => Box::new(|x| x.log2()),
+            GlslStd450Op::Sin => Box::new(|x| x.sin()),
+            GlslStd450Op::Cos => Box::new(|x| x.cos()),
+            GlslStd450Op::Sqrt => Box::new(|x| x.sqrt()),
+            GlslStd450Op::InverseSqrt => Box::new(|x| 1.0 / x.sqrt()),
+            GlslStd450Op::Pow => Box::new(move |x| x.powf(exponent)),
             _ => unreachable!(),
         };
-        let floor = if matches!(g, GLOp::Sin | GLOp::Cos | GLOp::Log | GLOp::Log2) {
-            0.01 * (0..TEST_POINTS).map(|i| f(lo + (hi - lo) * i as f64 / (TEST_POINTS - 1) as f64).abs()).fold(0.0, f64::max)
+        let floor = if matches!(
+            g,
+            GlslStd450Op::Sin | GlslStd450Op::Cos | GlslStd450Op::Log | GlslStd450Op::Log2
+        ) {
+            0.01 * (0..TEST_POINTS)
+                .map(|i| f(lo + (hi - lo) * i as f64 / (TEST_POINTS - 1) as f64).abs())
+                .fold(0.0, f64::max)
         } else {
             0.0
         };
         let mut best: Option<Fit> = None;
         let mut chosen: Option<Fit> = None;
         for n in opts.degree.0..=opts.degree.1 {
-            let Some(fit) = fit_poly(&*f, lo, hi, n as usize, floor) else { continue };
+            let Some(fit) = fit_poly(&*f, lo, hi, n as usize, floor) else {
+                continue;
+            };
             if fit.max_rel_err <= opts.max_rel_err {
                 chosen = Some(fit);
                 break;
             }
-            if best.as_ref().map_or(true, |b| fit.max_rel_err < b.max_rel_err) {
+            if best
+                .as_ref()
+                .is_none_or(|b| fit.max_rel_err < b.max_rel_err)
+            {
                 best = Some(fit);
             }
         }
@@ -244,7 +321,8 @@ pub fn run(l: &mut Lifted, ranges: &BTreeMap<u32, Range>, opts: &ApproxOpts, ops
         let ty = inst.result_type.unwrap();
         let set = id_op(&inst, 0).unwrap();
         let x = id_op(&inst, 2).unwrap();
-        let c = |l: &mut Lifted, v: f32| consts::splat_f(l, ty, v as f64).expect("f32 splat constant");
+        let c =
+            |l: &mut Lifted, v: f32| consts::splat_f(l, ty, v as f64).expect("f32 splat constant");
         let a = c(l, fit.a);
         let b = c(l, fit.b);
         let coeffs: Vec<u32> = fit.coeffs.iter().map(|&v| c(l, v)).collect();
@@ -253,7 +331,13 @@ pub fn run(l: &mut Lifted, ranges: &BTreeMap<u32, Range>, opts: &ApproxOpts, ops
                 Op::ExtInst,
                 Some(ty),
                 Some(r),
-                vec![Operand::IdRef(set), Operand::LiteralExtInstInteger(GLOp::Fma as u32), Operand::IdRef(p), Operand::IdRef(q), Operand::IdRef(s)],
+                vec![
+                    Operand::IdRef(set),
+                    Operand::LiteralExtInstInteger(GlslStd450Op::Fma as u32),
+                    Operand::IdRef(p),
+                    Operand::IdRef(q),
+                    Operand::IdRef(s),
+                ],
             )
         };
         let n = fit.coeffs.len() - 1;
@@ -271,13 +355,27 @@ pub fn run(l: &mut Lifted, ranges: &BTreeMap<u32, Range>, opts: &ApproxOpts, ops
             insts.insert(ii + k, ni);
         }
         let (lo, hi) = fit_range(&fit);
-        let what = if g == GLOp::Pow { reports.iter().find(|r| r.id == id).map(|r| r.op.clone()).unwrap_or("Pow".into()) } else { format!("{g:?}") };
+        let what = if g == GlslStd450Op::Pow {
+            reports
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| r.op.clone())
+                .unwrap_or("Pow".into())
+        } else {
+            format!("{g:?}")
+        };
         ops.push(EditOp {
             pass: "approx",
             class: Class::Lossy,
             target: id,
             replaced_by: Some(id),
-            detail: format!("{what} -> degree-{} polynomial on [{}, {}], max rel err {:.1e}", fit.degree, fmt_g(lo), fmt_g(hi), fit.max_rel_err),
+            detail: format!(
+                "{what} -> degree-{} polynomial on [{}, {}], max rel err {:.1e}",
+                fit.degree,
+                fmt_g(lo),
+                fmt_g(hi),
+                fit.max_rel_err
+            ),
         });
     }
     l.reanalyze()?;
@@ -301,23 +399,39 @@ fn find_site(l: &Lifted, id: u32) -> Option<((usize, usize, usize), &Instruction
 }
 
 /// 5% padding, then the domain rules of the function.
-fn padded_range(g: GLOp, min: f64, max: f64) -> std::result::Result<(f64, f64), String> {
+fn padded_range(g: GlslStd450Op, min: f64, max: f64) -> std::result::Result<(f64, f64), String> {
     let width = max - min;
-    let pad = if width > 0.0 { PADDING * width } else { (PADDING * min.abs()).max(1e-6) };
+    let pad = if width > 0.0 {
+        PADDING * width
+    } else {
+        (PADDING * min.abs()).max(1e-6)
+    };
     let mut lo = min - pad;
     let hi = max + pad;
     match g {
-        GLOp::Log | GLOp::Log2 | GLOp::InverseSqrt => {
+        GlslStd450Op::Log | GlslStd450Op::Log2 | GlslStd450Op::InverseSqrt => {
             if min <= 0.0 {
-                return Err(format!("{g:?}: operand range [{}, {}] includes non-positive values", fmt_g(min), fmt_g(max)));
+                return Err(format!(
+                    "{g:?}: operand range [{}, {}] includes non-positive values",
+                    fmt_g(min),
+                    fmt_g(max)
+                ));
             }
             lo = lo.max(min * (1.0 - PADDING));
         }
-        GLOp::Sqrt | GLOp::Pow => {
+        GlslStd450Op::Sqrt | GlslStd450Op::Pow => {
             if min < 0.0 {
-                return Err(format!("{g:?}: operand range [{}, {}] includes negative values", fmt_g(min), fmt_g(max)));
+                return Err(format!(
+                    "{g:?}: operand range [{}, {}] includes negative values",
+                    fmt_g(min),
+                    fmt_g(max)
+                ));
             }
-            lo = if min > 0.0 { lo.max(min * (1.0 - PADDING)) } else { 0.0 };
+            lo = if min > 0.0 {
+                lo.max(min * (1.0 - PADDING))
+            } else {
+                0.0
+            };
         }
         _ => {}
     }
@@ -386,7 +500,13 @@ pub fn fit_poly(f: &dyn Fn(f64) -> f64, lo: f64, hi: f64, n: usize, floor: f64) 
     let a32 = (1.0 / half) as f32;
     let b32 = (-mid / half) as f32;
     let coeffs: Vec<f32> = mono.iter().map(|v| *v as f32).collect();
-    let mut fit = Fit { degree: n as u32, a: a32, b: b32, coeffs, max_rel_err: 0.0 };
+    let mut fit = Fit {
+        degree: n as u32,
+        a: a32,
+        b: b32,
+        coeffs,
+        max_rel_err: 0.0,
+    };
     fit.max_rel_err = measure(f, lo, hi, &fit, floor);
     Some(fit)
 }
@@ -400,7 +520,13 @@ pub fn measure(f: &dyn Fn(f64) -> f64, lo: f64, hi: f64, fit: &Fit, floor: f64) 
         let p = eval_f32(fit, x32) as f64;
         let truth = f(x32 as f64);
         let denom = truth.abs().max(floor);
-        let e = if denom > 0.0 { (p - truth).abs() / denom } else if p == truth { 0.0 } else { f64::INFINITY };
+        let e = if denom > 0.0 {
+            (p - truth).abs() / denom
+        } else if p == truth {
+            0.0
+        } else {
+            f64::INFINITY
+        };
         if !e.is_finite() {
             return f64::INFINITY;
         }
@@ -503,7 +629,10 @@ mod tests {
     #[test]
     fn exp_fit_reaches_1e3_by_degree_7() {
         let f = |x: f64| x.exp();
-        let fit = (3..=7).map(|n| fit_poly(&f, -4.41, 0.21, n, 0.0).unwrap()).find(|f| f.max_rel_err <= 1e-3).unwrap();
+        let fit = (3..=7)
+            .map(|n| fit_poly(&f, -4.41, 0.21, n, 0.0).unwrap())
+            .find(|f| f.max_rel_err <= 1e-3)
+            .unwrap();
         assert!(fit.degree <= 7, "{fit:?}");
         assert!((eval_f32(&fit, -2.0) as f64 - (-2.0f64).exp()).abs() < 1e-3 * (-2.0f64).exp());
     }

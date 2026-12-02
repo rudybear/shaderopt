@@ -56,7 +56,14 @@ fn texel_f64(img: &Image, x: usize, y: usize) -> [f64; 4] {
 }
 
 /// Samples at normalized coordinates `(s, t)` with an integer texel offset, lod 0.
-pub fn sample_2d(img: &Image, filter: Filter, s: f64, t: f64, offset: [i64; 2], weight_bits: u32) -> [f64; 4] {
+pub fn sample_2d(
+    img: &Image,
+    filter: Filter,
+    s: f64,
+    t: f64,
+    offset: [i64; 2],
+    weight_bits: u32,
+) -> [f64; 4] {
     let (w, h) = (img.width, img.height);
     if w == 0 || h == 0 {
         return [0.0; 4];
@@ -136,15 +143,33 @@ mod tests {
     fn centers_and_midpoints() {
         let img = img2x2();
         // Texel centers reproduce the texel exactly.
-        assert_eq!(sample_2d(&img, Filter::Linear, 0.25, 0.25, [0, 0], 0), [1.0, 0.0, 0.0, 1.0]);
-        assert_eq!(sample_2d(&img, Filter::Linear, 0.75, 0.75, [0, 0], 0), [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(
+            sample_2d(&img, Filter::Linear, 0.25, 0.25, [0, 0], 0),
+            [1.0, 0.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            sample_2d(&img, Filter::Linear, 0.75, 0.75, [0, 0], 0),
+            [1.0, 1.0, 1.0, 1.0]
+        );
         // Image center = average of all four.
-        assert_eq!(sample_2d(&img, Filter::Linear, 0.5, 0.5, [0, 0], 0), [0.5, 0.5, 0.5, 1.0]);
+        assert_eq!(
+            sample_2d(&img, Filter::Linear, 0.5, 0.5, [0, 0], 0),
+            [0.5, 0.5, 0.5, 1.0]
+        );
         // Clamp to edge: beyond the border returns the edge texel.
-        assert_eq!(sample_2d(&img, Filter::Linear, -3.0, 0.25, [0, 0], 0), [1.0, 0.0, 0.0, 1.0]);
-        assert_eq!(sample_2d(&img, Filter::Nearest, 0.49, 0.99, [0, 0], 0), [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(
+            sample_2d(&img, Filter::Linear, -3.0, 0.25, [0, 0], 0),
+            [1.0, 0.0, 0.0, 1.0]
+        );
+        assert_eq!(
+            sample_2d(&img, Filter::Nearest, 0.49, 0.99, [0, 0], 0),
+            [0.0, 0.0, 1.0, 1.0]
+        );
         // Weight quantization: a = 0.3 truncated to 2 bits -> 0.25.
         let q = sample_2d(&img, Filter::Linear, (0.5 + 0.3) / 2.0, 0.25, [0, 0], 2);
-        assert!((q[0] - 0.75).abs() < 1e-12 && (q[1] - 0.25).abs() < 1e-12, "{q:?}");
+        assert!(
+            (q[0] - 0.75).abs() < 1e-12 && (q[1] - 0.25).abs() < 1e-12,
+            "{q:?}"
+        );
     }
 }

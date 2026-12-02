@@ -18,15 +18,25 @@ pub mod lines;
 pub mod rate;
 pub mod sinks;
 
-use crate::lift::{ConstKind, Lifted, Type};
-use anyhow::{anyhow, bail, Result};
-use rspirv::dr::{self, Operand};
-use serde_json::{json, Map, Value as Json};
-use spirv::{Op, StorageClass};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+use std::collections::HashMap;
 
+use anyhow::Result;
+use anyhow::anyhow;
+use anyhow::bail;
 pub use rate::Rate;
+use rspirv::dr::Operand;
+use rspirv::dr::{self};
+use serde_json::Map;
+use serde_json::Value as Json;
+use serde_json::json;
 pub use sinks::Sink;
+use spirv::Op;
+use spirv::StorageClass;
+
+use crate::lift::ConstKind;
+use crate::lift::Lifted;
+use crate::lift::Type;
 
 /// Range statistics of one float-typed result id, as written by `eval --profile`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -79,7 +89,13 @@ impl<'a> Body<'a> {
                 if let Some(id) = inst.result_id {
                     by_id.insert(id, insts.len());
                 }
-                insts.push(BodyInst { fi, block, index, inst, kind });
+                insts.push(BodyInst {
+                    fi,
+                    block,
+                    index,
+                    inst,
+                    kind,
+                });
                 index += 1;
             };
             for p in &f.parameters {
@@ -102,7 +118,13 @@ impl<'a> Body<'a> {
             }
             cfgs.push(cfg::Cfg::build(f, &lifted.functions[fi].label_index));
         }
-        Body { lifted, insts, by_id, cfgs, call_sites }
+        Body {
+            lifted,
+            insts,
+            by_id,
+            cfgs,
+            call_sites,
+        }
     }
 
     /// The defining body instruction of `id`, if it is defined in a function body.
@@ -116,8 +138,16 @@ impl<'a> Body<'a> {
 
     /// Id operands of an instruction, skipping the set id of `OpExtInst`.
     pub fn id_operands(inst: &dr::Instruction) -> Vec<u32> {
-        let skip = if inst.class.opcode == Op::ExtInst { 2 } else { 0 };
-        inst.operands.iter().skip(skip).filter_map(|o| o.id_ref_any()).collect()
+        let skip = if inst.class.opcode == Op::ExtInst {
+            2
+        } else {
+            0
+        };
+        inst.operands
+            .iter()
+            .skip(skip)
+            .filter_map(|o| o.id_ref_any())
+            .collect()
     }
 
     /// Root variable of a pointer id: `OpVariable` itself, the base of an access chain, or the
@@ -131,7 +161,11 @@ impl<'a> Body<'a> {
             let d = self.def(cur)?;
             match d.inst.class.opcode {
                 Op::Variable => return Some(cur),
-                Op::AccessChain | Op::InBoundsAccessChain | Op::PtrAccessChain | Op::CopyObject | Op::CopyLogical => {
+                Op::AccessChain
+                | Op::InBoundsAccessChain
+                | Op::PtrAccessChain
+                | Op::CopyObject
+                | Op::CopyLogical => {
                     cur = d.inst.operands.first().and_then(|o| o.id_ref_any())?;
                 }
                 _ => return None,
@@ -163,24 +197,53 @@ pub fn type_name(l: &Lifted, id: u32) -> String {
         Some(Type::Float { width }) => format!("f{width}"),
         Some(Type::Vector { elem, count }) => format!("vec{count}<{}>", type_name(l, *elem)),
         Some(Type::Matrix { column, columns }) => match l.types.get(column) {
-            Some(Type::Vector { elem, count }) if count == columns => format!("mat{columns}<{}>", type_name(l, *elem)),
-            Some(Type::Vector { elem, count }) => format!("mat{columns}x{count}<{}>", type_name(l, *elem)),
+            Some(Type::Vector { elem, count }) if count == columns => {
+                format!("mat{columns}<{}>", type_name(l, *elem))
+            }
+            Some(Type::Vector { elem, count }) => {
+                format!("mat{columns}x{count}<{}>", type_name(l, *elem))
+            }
             _ => format!("mat{columns}<?>"),
         },
         Some(Type::Array { elem, len }) => {
-            format!("array<{}, {}>", type_name(l, *elem), l.array_len(*len).map(|n| n.to_string()).unwrap_or("?".into()))
+            format!(
+                "array<{}, {}>",
+                type_name(l, *elem),
+                l.array_len(*len)
+                    .map(|n| n.to_string())
+                    .unwrap_or("?".into())
+            )
         }
         Some(Type::RuntimeArray { elem }) => format!("array<{}>", type_name(l, *elem)),
-        Some(Type::Struct { .. }) => format!("struct {}", l.name(id).map(|s| s.to_string()).unwrap_or_else(|| format!("%{id}"))),
-        Some(Type::Pointer { storage, pointee }) => format!("ptr({storage:?}, {})", type_name(l, *pointee)),
+        Some(Type::Struct { .. }) => format!(
+            "struct {}",
+            l.name(id)
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("%{id}"))
+        ),
+        Some(Type::Pointer { storage, pointee }) => {
+            format!("ptr({storage:?}, {})", type_name(l, *pointee))
+        }
         Some(Type::Image { dim, .. }) => format!("image{}", dim_name(*dim)),
         Some(Type::Sampler) => "sampler".into(),
         Some(Type::SampledImage { image }) => match l.types.get(image) {
-            Some(Type::Image { dim, arrayed, .. }) => format!("sampler{}{}", dim_name(*dim), if *arrayed != 0 { "Array" } else { "" }),
+            Some(Type::Image { dim, arrayed, .. }) => format!(
+                "sampler{}{}",
+                dim_name(*dim),
+                if *arrayed != 0 { "Array" } else { "" }
+            ),
             _ => "sampler?".into(),
         },
         Some(Type::Function { ret, params }) => {
-            format!("fn({}) -> {}", params.iter().map(|p| type_name(l, *p)).collect::<Vec<_>>().join(", "), type_name(l, *ret))
+            format!(
+                "fn({}) -> {}",
+                params
+                    .iter()
+                    .map(|p| type_name(l, *p))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                type_name(l, *ret)
+            )
         }
         Some(Type::Other(op)) => format!("{op:?}"),
     }
@@ -319,11 +382,20 @@ pub fn analyze(lifted: &Lifted, opts: &AnalyzeOptions<'_>) -> Result<Analysis> {
     for (k, bi) in body.insts.iter().enumerate() {
         let inst = bi.inst;
         let id = inst.result_id.unwrap_or(0);
-        let ext = if inst.class.opcode == Op::ExtInst { Some(ext_name(lifted, inst)) } else { None };
+        let ext = if inst.class.opcode == Op::ExtInst {
+            Some(ext_name(lifted, inst))
+        } else {
+            None
+        };
         let ty = inst.result_type.map(|t| type_name(lifted, t));
         let is_site = inst.result_id.is_some()
-            && inst.result_type.map_or(false, |t| !matches!(lifted.types.get(&t), Some(Type::Pointer { .. }) | Some(Type::Void) | None));
-        let is_float = inst.result_type.map_or(false, |t| is_float_type(lifted, t));
+            && inst.result_type.is_some_and(|t| {
+                !matches!(
+                    lifted.types.get(&t),
+                    Some(Type::Pointer { .. }) | Some(Type::Void) | None
+                )
+            });
+        let is_float = inst.result_type.is_some_and(|t| is_float_type(lifted, t));
         let mut sinks_v: Vec<Sink> = Vec::new();
         if let Some(m) = sink_marks.get(&id).filter(|_| id != 0) {
             for s in [Sink::Address, Sink::Control, Sink::Discard, Sink::Convert] {
@@ -338,15 +410,25 @@ pub fn analyze(lifted: &Lifted, opts: &AnalyzeOptions<'_>) -> Result<Analysis> {
             op: format!("Op{}", inst.class.opname),
             ext,
             ty,
-            func: lifted.functions[bi.fi].name.clone().unwrap_or_else(|| format!("%{}", lifted.functions[bi.fi].id)),
+            func: lifted.functions[bi.fi]
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("%{}", lifted.functions[bi.fi].id)),
             block: bi.block,
             index: bi.index,
             line: lines[k],
-            name: if id != 0 { lifted.name(id).map(|s| s.to_string()) } else { None },
+            name: if id != 0 {
+                lifted.name(id).map(|s| s.to_string())
+            } else {
+                None
+            },
             operands: Body::id_operands(inst),
             rate,
             sinks: sinks_v,
-            range: opts.ranges.and_then(|r| r.get(&id).copied()).filter(|_| id != 0),
+            range: opts
+                .ranges
+                .and_then(|r| r.get(&id).copied())
+                .filter(|_| id != 0),
             is_site,
             is_float,
         });
@@ -356,13 +438,21 @@ pub fn analyze(lifted: &Lifted, opts: &AnalyzeOptions<'_>) -> Result<Analysis> {
         .variables
         .iter()
         .filter(|v| v.storage == StorageClass::Output && v.location.is_some())
-        .map(|v| OutputInfo { location: v.location.unwrap(), id: v.id, ty: type_name(lifted, v.pointee) })
+        .map(|v| OutputInfo {
+            location: v.location.unwrap(),
+            id: v.id,
+            ty: type_name(lifted, v.pointee),
+        })
         .collect();
     let functions = lifted
         .functions
         .iter()
         .enumerate()
-        .map(|(fi, f)| FunctionSummary { name: f.name.clone().unwrap_or_else(|| format!("%{}", f.id)), id: f.id, call_sites: body.call_sites[fi] })
+        .map(|(fi, f)| FunctionSummary {
+            name: f.name.clone().unwrap_or_else(|| format!("%{}", f.id)),
+            id: f.id,
+            call_sites: body.call_sites[fi],
+        })
         .collect();
     let mut summary = Summary::default();
     for e in &instructions {
@@ -384,18 +474,35 @@ pub fn analyze(lifted: &Lifted, opts: &AnalyzeOptions<'_>) -> Result<Analysis> {
             }
         }
     }
-    Ok(Analysis { shader: opts.shader.clone(), entry: entry.name.clone(), bound: lifted.bound, instructions, samplers, outputs, functions, summary })
+    Ok(Analysis {
+        shader: opts.shader.clone(),
+        entry: entry.name.clone(),
+        bound: lifted.bound,
+        instructions,
+        samplers,
+        outputs,
+        functions,
+        summary,
+    })
 }
 
 fn ext_name(l: &Lifted, inst: &dr::Instruction) -> String {
-    let set = inst.operands.first().and_then(|o| o.id_ref_any()).unwrap_or(0);
+    let set = inst
+        .operands
+        .first()
+        .and_then(|o| o.id_ref_any())
+        .unwrap_or(0);
     let n = match inst.operands.get(1) {
         Some(Operand::LiteralExtInstInteger(n)) => *n,
         _ => 0,
     };
-    let set_name = l.ext_inst_imports.get(&set).map(|s| s.as_str()).unwrap_or("?");
+    let set_name = l
+        .ext_inst_imports
+        .get(&set)
+        .map(|s| s.as_str())
+        .unwrap_or("?");
     if set_name == "GLSL.std.450" {
-        match spirv::GLOp::from_u32(n) {
+        match spirv::GlslStd450Op::from_u32(n) {
             Some(g) => format!("{g:?}"),
             None => format!("GLSL.std.450#{n}"),
         }
@@ -421,12 +528,25 @@ fn image_roots(body: &Body<'_>, id: u32, depth: usize) -> Vec<u32> {
     if depth > 32 {
         return Vec::new();
     }
-    let Some(d) = body.def(id) else { return Vec::new() };
+    let Some(d) = body.def(id) else {
+        return Vec::new();
+    };
     match d.inst.class.opcode {
-        Op::SampledImage | Op::Image | Op::CopyObject => {
-            d.inst.operands.first().and_then(|o| o.id_ref_any()).map(|x| image_roots(body, x, depth + 1)).unwrap_or_default()
-        }
-        Op::Load => d.inst.operands.first().and_then(|o| o.id_ref_any()).and_then(|p| body.root_of(p)).into_iter().collect(),
+        Op::SampledImage | Op::Image | Op::CopyObject => d
+            .inst
+            .operands
+            .first()
+            .and_then(|o| o.id_ref_any())
+            .map(|x| image_roots(body, x, depth + 1))
+            .unwrap_or_default(),
+        Op::Load => d
+            .inst
+            .operands
+            .first()
+            .and_then(|o| o.id_ref_any())
+            .and_then(|p| body.root_of(p))
+            .into_iter()
+            .collect(),
         Op::FunctionParameter => {
             let mut out = Vec::new();
             for (pi, arg) in call_args_for_param(body, d.fi, id) {
@@ -445,11 +565,19 @@ fn image_roots(body: &Body<'_>, id: u32, depth: usize) -> Vec<u32> {
 
 /// `(call instruction index, argument id)` for every call site's argument bound to `param`.
 pub fn call_args_for_param(body: &Body<'_>, fi: usize, param: u32) -> Vec<(usize, u32)> {
-    let Some(pi) = body.lifted.functions[fi].params.iter().position(|&p| p == param) else { return Vec::new() };
+    let Some(pi) = body.lifted.functions[fi]
+        .params
+        .iter()
+        .position(|&p| p == param)
+    else {
+        return Vec::new();
+    };
     let fid = body.lifted.functions[fi].id;
     let mut out = Vec::new();
     for (k, bi) in body.insts.iter().enumerate() {
-        if bi.inst.class.opcode == Op::FunctionCall && bi.inst.operands.first().and_then(|o| o.id_ref_any()) == Some(fid) {
+        if bi.inst.class.opcode == Op::FunctionCall
+            && bi.inst.operands.first().and_then(|o| o.id_ref_any()) == Some(fid)
+        {
             if let Some(Operand::IdRef(a)) = bi.inst.operands.get(1 + pi) {
                 out.push((k, *a));
             }
@@ -460,10 +588,19 @@ pub fn call_args_for_param(body: &Body<'_>, fi: usize, param: u32) -> Vec<(usize
 
 fn sampler_sites(body: &Body<'_>, rates: &rate::Rates) -> Vec<SamplerInfo> {
     let l = body.lifted;
-    let uv_var = l.variables.iter().find(|v| v.storage == StorageClass::Input && v.location == Some(0)).map(|v| v.id);
+    let uv_var = l
+        .variables
+        .iter()
+        .find(|v| v.storage == StorageClass::Input && v.location == Some(0))
+        .map(|v| v.id);
     let mut out = Vec::new();
     for v in &l.variables {
-        if v.storage != StorageClass::UniformConstant || !matches!(l.types.get(&v.pointee), Some(Type::SampledImage { .. }) | Some(Type::Image { .. })) {
+        if v.storage != StorageClass::UniformConstant
+            || !matches!(
+                l.types.get(&v.pointee),
+                Some(Type::SampledImage { .. }) | Some(Type::Image { .. })
+            )
+        {
             continue;
         }
         let mut samples = Vec::new();
@@ -472,15 +609,29 @@ fn sampler_sites(body: &Body<'_>, rates: &rate::Rates) -> Vec<SamplerInfo> {
             if !is_sample_op(inst.class.opcode, inst.class.opname) {
                 continue;
             }
-            let Some(img) = inst.operands.first().and_then(|o| o.id_ref_any()) else { continue };
+            let Some(img) = inst.operands.first().and_then(|o| o.id_ref_any()) else {
+                continue;
+            };
             if !image_roots(body, img, 0).contains(&v.id) {
                 continue;
             }
-            let Some(coord) = inst.operands.get(1).and_then(|o| o.id_ref_any()) else { continue };
+            let Some(coord) = inst.operands.get(1).and_then(|o| o.id_ref_any()) else {
+                continue;
+            };
             let (coord_kind, offset) = coord_kind(body, rates, uv_var, coord);
-            samples.push(SampleSite { id: inst.result_id.unwrap_or(0), coord_id: coord, coord_kind, offset });
+            samples.push(SampleSite {
+                id: inst.result_id.unwrap_or(0),
+                coord_id: coord,
+                coord_kind,
+                offset,
+            });
         }
-        out.push(SamplerInfo { name: v.name.clone().unwrap_or_else(|| format!("%{}", v.id)), id: v.id, binding: v.binding, samples });
+        out.push(SamplerInfo {
+            name: v.name.clone().unwrap_or_else(|| format!("%{}", v.id)),
+            id: v.id,
+            binding: v.binding,
+            samples,
+        });
     }
     out
 }
@@ -494,7 +645,9 @@ fn resolve_single_store(body: &Body<'_>, id: u32) -> u32 {
         if d.inst.class.opcode != Op::Load {
             return cur;
         }
-        let Some(ptr) = d.inst.operands.first().and_then(|o| o.id_ref_any()) else { return cur };
+        let Some(ptr) = d.inst.operands.first().and_then(|o| o.id_ref_any()) else {
+            return cur;
+        };
         if body.op_of(ptr) != Some(Op::Variable) {
             return cur;
         }
@@ -506,13 +659,21 @@ fn resolve_single_store(body: &Body<'_>, id: u32) -> u32 {
                 Op::Store => {
                     let p = inst.operands.first().and_then(|o| o.id_ref_any());
                     if p == Some(ptr) {
-                        stored.push(inst.operands.get(1).and_then(|o| o.id_ref_any()).unwrap_or(0));
+                        stored.push(
+                            inst.operands
+                                .get(1)
+                                .and_then(|o| o.id_ref_any())
+                                .unwrap_or(0),
+                        );
                     } else if p.and_then(|p| body.root_of(p)) == Some(ptr) {
                         return cur;
                     }
                 }
                 Op::CopyMemory | Op::FunctionCall => {
-                    if Body::id_operands(inst).iter().any(|&o| body.root_of(o) == Some(ptr)) {
+                    if Body::id_operands(inst)
+                        .iter()
+                        .any(|&o| body.root_of(o) == Some(ptr))
+                    {
                         return cur;
                     }
                 }
@@ -537,7 +698,9 @@ fn is_uv_exact(body: &Body<'_>, uv_var: Option<u32>, id: u32, depth: usize) -> b
     let ops = Body::id_operands(d.inst);
     match d.inst.class.opcode {
         Op::Load => ops.first() == Some(&uv),
-        Op::CopyObject | Op::CopyLogical => ops.first().map_or(false, |&o| is_uv_exact(body, uv_var, o, depth + 1)),
+        Op::CopyObject | Op::CopyLogical => ops
+            .first()
+            .is_some_and(|&o| is_uv_exact(body, uv_var, o, depth + 1)),
         Op::CompositeConstruct => {
             if ops.len() == 1 {
                 return is_uv_exact(body, uv_var, ops[0], depth + 1);
@@ -554,7 +717,9 @@ fn is_uv_exact(body: &Body<'_>, uv_var: Option<u32>, id: u32, depth: usize) -> b
                             Some(Operand::LiteralBit32(i)) => *i as usize,
                             _ => usize::MAX,
                         };
-                        e.inst.operands.len() == 2 && idx == k && src.map_or(false, |s| is_uv_exact(body, uv_var, s, depth + 1))
+                        e.inst.operands.len() == 2
+                            && idx == k
+                            && src.is_some_and(|s| is_uv_exact(body, uv_var, s, depth + 1))
                     }
                     _ => false,
                 }
@@ -571,7 +736,10 @@ fn is_uv_exact(body: &Body<'_>, uv_var: Option<u32>, id: u32, depth: usize) -> b
                     _ => None,
                 })
                 .collect();
-            lits == [0, 1] && ops.first().map_or(false, |&a| is_uv_exact(body, uv_var, a, depth + 1))
+            lits == [0, 1]
+                && ops
+                    .first()
+                    .is_some_and(|&a| is_uv_exact(body, uv_var, a, depth + 1))
         }
         _ => false,
     }
@@ -588,7 +756,9 @@ pub fn const_floats(body: &Body<'_>, id: u32, depth: usize) -> Option<Vec<f64>> 
         return match &c.kind {
             ConstKind::Bits32(b) => match l.types.get(&c.ty) {
                 Some(Type::Float { width: 32 }) => Some(vec![f32::from_bits(*b) as f64]),
-                Some(Type::Float { width: 16 }) => Some(vec![half::f16::from_bits(*b as u16).to_f64()]),
+                Some(Type::Float { width: 16 }) => {
+                    Some(vec![half::f16::from_bits(*b as u16).to_f64()])
+                }
                 Some(Type::Int { signed: true, .. }) => Some(vec![*b as i32 as f64]),
                 Some(Type::Int { signed: false, .. }) => Some(vec![*b as f64]),
                 _ => None,
@@ -618,7 +788,11 @@ pub fn const_floats(body: &Body<'_>, id: u32, depth: usize) -> Option<Vec<f64>> 
         if a.len() != n && a.len() != 1 || b.len() != n && b.len() != 1 {
             return None;
         }
-        Some((0..n).map(|i| f(a[i.min(a.len() - 1)], b[i.min(b.len() - 1)])).collect())
+        Some(
+            (0..n)
+                .map(|i| f(a[i.min(a.len() - 1)], b[i.min(b.len() - 1)]))
+                .collect(),
+        )
     };
     match d.inst.class.opcode {
         Op::CompositeConstruct => {
@@ -628,19 +802,29 @@ pub fn const_floats(body: &Body<'_>, id: u32, depth: usize) -> Option<Vec<f64>> 
             }
             Some(out)
         }
-        Op::FNegate => Some(const_floats(body, *ops.first()?, depth + 1)?.into_iter().map(|x| -x).collect()),
+        Op::FNegate => Some(
+            const_floats(body, *ops.first()?, depth + 1)?
+                .into_iter()
+                .map(|x| -x)
+                .collect(),
+        ),
         Op::FAdd => bin(|a, b| a + b),
         Op::FSub => bin(|a, b| a - b),
         Op::FMul | Op::VectorTimesScalar => bin(|a, b| a * b),
         Op::FDiv => bin(|a, b| a / b),
-        Op::ConvertSToF | Op::ConvertUToF | Op::FConvert | Op::CopyObject => const_floats(body, *ops.first()?, depth + 1),
+        Op::ConvertSToF | Op::ConvertUToF | Op::FConvert | Op::CopyObject => {
+            const_floats(body, *ops.first()?, depth + 1)
+        }
         Op::CompositeExtract => {
             let v = const_floats(body, *ops.first()?, depth + 1)?;
             let idx = match d.inst.operands.get(1) {
                 Some(Operand::LiteralBit32(i)) => *i as usize,
                 _ => return None,
             };
-            (d.inst.operands.len() == 2).then(|| v.get(idx).copied()).flatten().map(|x| vec![x])
+            (d.inst.operands.len() == 2)
+                .then(|| v.get(idx).copied())
+                .flatten()
+                .map(|x| vec![x])
         }
         Op::VectorShuffle => {
             let a = const_floats(body, *ops.first()?, depth + 1)?;
@@ -651,7 +835,11 @@ pub fn const_floats(body: &Body<'_>, id: u32, depth: usize) -> Option<Vec<f64>> 
                     Operand::LiteralBit32(i) => *i as usize,
                     _ => return None,
                 };
-                out.push(if i < a.len() { a[i] } else { *b.get(i - a.len())? });
+                out.push(if i < a.len() {
+                    a[i]
+                } else {
+                    *b.get(i - a.len())?
+                });
             }
             Some(out)
         }
@@ -666,7 +854,12 @@ fn comp_count(l: &Lifted, ty: u32) -> usize {
     }
 }
 
-fn coord_kind(body: &Body<'_>, rates: &rate::Rates, uv_var: Option<u32>, coord: u32) -> (CoordKind, Option<[f64; 2]>) {
+fn coord_kind(
+    body: &Body<'_>,
+    rates: &rate::Rates,
+    uv_var: Option<u32>,
+    coord: u32,
+) -> (CoordKind, Option<[f64; 2]>) {
     if is_uv_exact(body, uv_var, coord, 0) {
         return (CoordKind::UvExact, None);
     }
@@ -700,11 +893,7 @@ fn coord_kind(body: &Body<'_>, rates: &rate::Rates, uv_var: Option<u32>, coord: 
 // ---- JSON ----------------------------------------------------------------------------------
 
 fn f64_json(x: f64) -> Json {
-    if x.is_finite() {
-        json!(x)
-    } else {
-        Json::Null
-    }
+    if x.is_finite() { json!(x) } else { Json::Null }
 }
 
 impl Analysis {
@@ -762,10 +951,14 @@ impl Analysis {
 /// Parses a `ranges.json` written by `eval --profile`.
 pub fn parse_ranges(text: &str) -> Result<BTreeMap<u32, Range>> {
     let v: Json = serde_json::from_str(text).map_err(|e| anyhow!("ranges.json: {e}"))?;
-    let obj = v.as_object().ok_or_else(|| anyhow!("ranges.json: expected an object keyed by result id"))?;
+    let obj = v
+        .as_object()
+        .ok_or_else(|| anyhow!("ranges.json: expected an object keyed by result id"))?;
     let mut out = BTreeMap::new();
     for (k, r) in obj {
-        let id: u32 = k.parse().map_err(|_| anyhow!("ranges.json: key {k:?} is not a result id"))?;
+        let id: u32 = k
+            .parse()
+            .map_err(|_| anyhow!("ranges.json: key {k:?} is not a result id"))?;
         let num = |f: &str| r.get(f).and_then(|x| x.as_f64());
         let int = |f: &str| r.get(f).and_then(|x| x.as_u64()).unwrap_or(0);
         if r.get("samples").is_none() {
@@ -773,7 +966,13 @@ pub fn parse_ranges(text: &str) -> Result<BTreeMap<u32, Range>> {
         }
         out.insert(
             id,
-            Range { min: num("min").unwrap_or(f64::NAN), max: num("max").unwrap_or(f64::NAN), nan: int("nan"), inf: int("inf"), samples: int("samples") },
+            Range {
+                min: num("min").unwrap_or(f64::NAN),
+                max: num("max").unwrap_or(f64::NAN),
+                nan: int("nan"),
+                inf: int("inf"),
+                samples: int("samples"),
+            },
         );
     }
     Ok(out)

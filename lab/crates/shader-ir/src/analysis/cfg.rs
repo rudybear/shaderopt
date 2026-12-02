@@ -2,7 +2,8 @@
 //! dependence. Functions are small (tens to a few hundred blocks), so dominator sets are kept as
 //! plain boolean matrices computed by the textbook fixed point; simplicity over speed.
 
-use rspirv::dr::{self, Operand};
+use rspirv::dr::Operand;
+use rspirv::dr::{self};
 use spirv::Op;
 
 pub struct Cfg {
@@ -24,8 +25,18 @@ pub struct Cfg {
 /// Label ids of the successors of a block, in terminator order.
 pub fn successors(term: &dr::Instruction) -> Vec<u32> {
     match term.class.opcode {
-        Op::Branch => term.operands.iter().filter_map(|o| o.id_ref_any()).collect(),
-        Op::BranchConditional => term.operands.iter().skip(1).take(2).filter_map(|o| o.id_ref_any()).collect(),
+        Op::Branch => term
+            .operands
+            .iter()
+            .filter_map(|o| o.id_ref_any())
+            .collect(),
+        Op::BranchConditional => term
+            .operands
+            .iter()
+            .skip(1)
+            .take(2)
+            .filter_map(|o| o.id_ref_any())
+            .collect(),
         Op::Switch => {
             let mut out = Vec::new();
             if let Some(Operand::IdRef(d)) = term.operands.get(1) {
@@ -52,10 +63,18 @@ impl Cfg {
         let mut cond = vec![None; n];
         let mut exit = vec![false; n];
         for (b, blk) in f.blocks.iter().enumerate() {
-            let Some(term) = blk.instructions.last() else { continue };
+            let Some(term) = blk.instructions.last() else {
+                continue;
+            };
             match term.class.opcode {
-                Op::BranchConditional | Op::Switch => cond[b] = term.operands.first().and_then(|o| o.id_ref_any()),
-                Op::Return | Op::ReturnValue | Op::Kill | Op::TerminateInvocation | Op::Unreachable => exit[b] = true,
+                Op::BranchConditional | Op::Switch => {
+                    cond[b] = term.operands.first().and_then(|o| o.id_ref_any())
+                }
+                Op::Return
+                | Op::ReturnValue
+                | Op::Kill
+                | Op::TerminateInvocation
+                | Op::Unreachable => exit[b] = true,
                 _ => {}
             }
             for l in successors(term) {
@@ -97,7 +116,16 @@ impl Cfg {
                 }
             }
         }
-        Cfg { n, succ, pred, dom, pdom, ctrl_deps, cond, exit }
+        Cfg {
+            n,
+            succ,
+            pred,
+            dom,
+            pdom,
+            ctrl_deps,
+            cond,
+            exit,
+        }
     }
 
     /// `a` dominates `b`.

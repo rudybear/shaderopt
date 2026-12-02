@@ -3,8 +3,12 @@
 //! The reader also accepts `(H, W)`, `(H, W, 1..=4)` and `<f8` data, widening or padding to RGBA
 //! (missing G/B = 0, missing A = 1). The writer always emits `<f4` `(H, W, 4)` in C order.
 
-use anyhow::{anyhow, bail, Context, Result};
 use std::path::Path;
+
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::anyhow;
+use anyhow::bail;
 
 /// An RGBA float32 image, row 0 at the top, `data.len() == height * width * 4`.
 #[derive(Clone, Debug, PartialEq)]
@@ -16,17 +20,30 @@ pub struct Image {
 
 impl Image {
     pub fn new(width: usize, height: usize) -> Self {
-        Image { width, height, data: vec![0.0; width * height * 4] }
+        Image {
+            width,
+            height,
+            data: vec![0.0; width * height * 4],
+        }
     }
 
     pub fn filled(width: usize, height: usize, value: f32) -> Self {
-        Image { width, height, data: vec![value; width * height * 4] }
+        Image {
+            width,
+            height,
+            data: vec![value; width * height * 4],
+        }
     }
 
     #[inline]
     pub fn texel(&self, x: usize, y: usize) -> [f32; 4] {
         let i = (y * self.width + x) * 4;
-        [self.data[i], self.data[i + 1], self.data[i + 2], self.data[i + 3]]
+        [
+            self.data[i],
+            self.data[i + 1],
+            self.data[i + 2],
+            self.data[i + 3],
+        ]
     }
 
     #[inline]
@@ -56,7 +73,7 @@ pub fn serialize(img: &Image) -> Vec<u8> {
     let base = 6 + 2 + 2;
     let mut header = dict.into_bytes();
     let pad = (64 - (base + header.len() + 1) % 64) % 64;
-    header.extend(std::iter::repeat(b' ').take(pad));
+    header.extend(std::iter::repeat_n(b' ', pad));
     header.push(b'\n');
     let mut out = Vec::with_capacity(base + header.len() + img.data.len() * 4);
     out.extend_from_slice(b"\x93NUMPY\x01\x00");
@@ -79,7 +96,10 @@ pub fn parse(bytes: &[u8]) -> Result<Image> {
             if bytes.len() < 12 {
                 bail!("truncated header");
             }
-            (u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize, 12)
+            (
+                u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize,
+                12,
+            )
         }
         _ => bail!("unsupported .npy version {major}.{minor}"),
     };
@@ -101,7 +121,10 @@ pub fn parse(bytes: &[u8]) -> Result<Image> {
         .split(',')
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
-        .map(|s| s.parse::<usize>().map_err(|e| anyhow!("bad shape {shape_str}: {e}")))
+        .map(|s| {
+            s.parse::<usize>()
+                .map_err(|e| anyhow!("bad shape {shape_str}: {e}"))
+        })
         .collect::<Result<_>>()?;
     let (height, width, channels) = match shape.as_slice() {
         [h, w] => (*h, *w, 1),
@@ -113,7 +136,11 @@ pub fn parse(bytes: &[u8]) -> Result<Image> {
     let scalars: Vec<f32> = match descr {
         "<f4" => {
             if payload.len() < count * 4 {
-                bail!("payload too short: {} bytes for {} float32", payload.len(), count);
+                bail!(
+                    "payload too short: {} bytes for {} float32",
+                    payload.len(),
+                    count
+                );
             }
             payload[..count * 4]
                 .chunks_exact(4)
@@ -122,11 +149,17 @@ pub fn parse(bytes: &[u8]) -> Result<Image> {
         }
         "<f8" => {
             if payload.len() < count * 8 {
-                bail!("payload too short: {} bytes for {} float64", payload.len(), count);
+                bail!(
+                    "payload too short: {} bytes for {} float64",
+                    payload.len(),
+                    count
+                );
             }
             payload[..count * 8]
                 .chunks_exact(8)
-                .map(|c| f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as f32)
+                .map(|c| {
+                    f64::from_le_bytes([c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]]) as f32
+                })
                 .collect()
         }
         other => bail!("unsupported dtype {other}; want '<f4'"),
@@ -147,7 +180,9 @@ pub fn parse(bytes: &[u8]) -> Result<Image> {
 fn dict_value<'a>(header: &'a str, key: &str) -> Option<&'a str> {
     let pat_sq = format!("'{key}'");
     let pat_dq = format!("\"{key}\"");
-    let start = header.find(&pat_sq).map(|i| i + pat_sq.len())
+    let start = header
+        .find(&pat_sq)
+        .map(|i| i + pat_sq.len())
         .or_else(|| header.find(&pat_dq).map(|i| i + pat_dq.len()))?;
     let rest = &header[start..];
     let rest = rest.trim_start().strip_prefix(':')?.trim_start();

@@ -8,26 +8,56 @@
 //! body word for word. Only header word 2 (the generator magic) differs: rspirv writes its own
 //! generator id (`0xf0000`) in place of the producer's (glslang: `0x8000b`).
 
-use anyhow::{anyhow, bail, Result};
+use std::collections::BTreeMap;
+use std::collections::HashMap;
+
+use anyhow::Result;
+use anyhow::anyhow;
+use anyhow::bail;
 use rspirv::binary::Assemble;
-use rspirv::dr::{self, Operand};
-use spirv::{BuiltIn, Decoration, ExecutionModel, Op, StorageClass};
-use std::collections::{BTreeMap, HashMap};
+use rspirv::dr::Operand;
+use rspirv::dr::{self};
+use spirv::BuiltIn;
+use spirv::Decoration;
+use spirv::ExecutionModel;
+use spirv::Op;
+use spirv::StorageClass;
 
 /// A SPIR-V type, keyed by its result id in [`Lifted::types`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum Type {
     Void,
     Bool,
-    Int { width: u32, signed: bool },
-    Float { width: u32 },
-    Vector { elem: u32, count: u32 },
+    Int {
+        width: u32,
+        signed: bool,
+    },
+    Float {
+        width: u32,
+    },
+    Vector {
+        elem: u32,
+        count: u32,
+    },
     /// `column` is the column vector type id; `columns` the number of columns.
-    Matrix { column: u32, columns: u32 },
-    Array { elem: u32, len: u32 },
-    RuntimeArray { elem: u32 },
-    Struct { members: Vec<u32> },
-    Pointer { storage: StorageClass, pointee: u32 },
+    Matrix {
+        column: u32,
+        columns: u32,
+    },
+    Array {
+        elem: u32,
+        len: u32,
+    },
+    RuntimeArray {
+        elem: u32,
+    },
+    Struct {
+        members: Vec<u32>,
+    },
+    Pointer {
+        storage: StorageClass,
+        pointee: u32,
+    },
     Image {
         sampled_type: u32,
         dim: spirv::Dim,
@@ -38,8 +68,13 @@ pub enum Type {
         format: spirv::ImageFormat,
     },
     Sampler,
-    SampledImage { image: u32 },
-    Function { ret: u32, params: Vec<u32> },
+    SampledImage {
+        image: u32,
+    },
+    Function {
+        ret: u32,
+        params: Vec<u32>,
+    },
     /// A type opcode this crate does not model; kept so the lift stays lossless.
     Other(Op),
 }
@@ -231,13 +266,18 @@ impl Lifted {
         for inst in &module.debug_names {
             match inst.class.opcode {
                 Op::Name => {
-                    if let [Operand::IdRef(id), Operand::LiteralString(s)] = inst.operands.as_slice() {
+                    if let [Operand::IdRef(id), Operand::LiteralString(s)] =
+                        inst.operands.as_slice()
+                    {
                         self.names.insert(*id, s.clone());
                     }
                 }
                 Op::MemberName => {
-                    if let [Operand::IdRef(id), Operand::LiteralBit32(m), Operand::LiteralString(s)] =
-                        inst.operands.as_slice()
+                    if let [
+                        Operand::IdRef(id),
+                        Operand::LiteralBit32(m),
+                        Operand::LiteralString(s),
+                    ] = inst.operands.as_slice()
                     {
                         self.member_names.insert((*id, *m), s.clone());
                     }
@@ -249,31 +289,49 @@ impl Lifted {
         for inst in &module.annotations {
             match inst.class.opcode {
                 Op::Decorate => {
-                    if let [Operand::IdRef(id), Operand::Decoration(d), rest @ ..] = inst.operands.as_slice() {
-                        self.decorations.entry(*id).or_default().push(Decor { decoration: *d, operands: rest.to_vec() });
+                    if let [Operand::IdRef(id), Operand::Decoration(d), rest @ ..] =
+                        inst.operands.as_slice()
+                    {
+                        self.decorations.entry(*id).or_default().push(Decor {
+                            decoration: *d,
+                            operands: rest.to_vec(),
+                        });
                     }
                 }
                 Op::MemberDecorate => {
-                    if let [Operand::IdRef(id), Operand::LiteralBit32(m), Operand::Decoration(d), rest @ ..] =
-                        inst.operands.as_slice()
+                    if let [
+                        Operand::IdRef(id),
+                        Operand::LiteralBit32(m),
+                        Operand::Decoration(d),
+                        rest @ ..,
+                    ] = inst.operands.as_slice()
                     {
                         self.member_decorations
                             .entry((*id, *m))
                             .or_default()
-                            .push(Decor { decoration: *d, operands: rest.to_vec() });
+                            .push(Decor {
+                                decoration: *d,
+                                operands: rest.to_vec(),
+                            });
                     }
                 }
                 _ => {}
             }
         }
         for inst in &module.ext_inst_imports {
-            if let (Some(id), Some(Operand::LiteralString(s))) = (inst.result_id, inst.operands.first()) {
+            if let (Some(id), Some(Operand::LiteralString(s))) =
+                (inst.result_id, inst.operands.first())
+            {
                 self.ext_inst_imports.insert(id, s.clone());
             }
         }
         for inst in &module.entry_points {
-            if let [Operand::ExecutionModel(model), Operand::IdRef(f), Operand::LiteralString(name), rest @ ..] =
-                inst.operands.as_slice()
+            if let [
+                Operand::ExecutionModel(model),
+                Operand::IdRef(f),
+                Operand::LiteralString(name),
+                rest @ ..,
+            ] = inst.operands.as_slice()
             {
                 self.entry_points.push(EntryPoint {
                     model: *model,
@@ -303,9 +361,12 @@ impl Lifted {
                     Some(Operand::LiteralBit64(v)) => Some(ConstKind::Bits64(*v)),
                     _ => bail!("OpConstant %{id} has an unexpected literal operand"),
                 },
-                Op::ConstantComposite | Op::SpecConstantComposite => {
-                    Some(ConstKind::Composite(inst.operands.iter().filter_map(|o| o.id_ref_any()).collect()))
-                }
+                Op::ConstantComposite | Op::SpecConstantComposite => Some(ConstKind::Composite(
+                    inst.operands
+                        .iter()
+                        .filter_map(|o| o.id_ref_any())
+                        .collect(),
+                )),
                 Op::ConstantNull => Some(ConstKind::Null),
                 Op::Undef => Some(ConstKind::Undef),
                 Op::SpecConstantOp => Some(ConstKind::SpecOp(match inst.operands.first() {
@@ -317,7 +378,11 @@ impl Lifted {
             if let Some(kind) = kind {
                 let spec = matches!(
                     op,
-                    Op::SpecConstant | Op::SpecConstantTrue | Op::SpecConstantFalse | Op::SpecConstantComposite | Op::SpecConstantOp
+                    Op::SpecConstant
+                        | Op::SpecConstantTrue
+                        | Op::SpecConstantFalse
+                        | Op::SpecConstantComposite
+                        | Op::SpecConstantOp
                 );
                 self.constants.insert(id, Constant { ty, kind, spec });
             }
@@ -338,7 +403,8 @@ impl Lifted {
                 _ => bail!("OpVariable %{id} result type %{ty} is not a pointer type"),
             };
             let initializer = inst.operands.get(1).and_then(|o| o.id_ref_any());
-            let block = self.has_decoration(pointee, Decoration::Block) || self.has_decoration(pointee, Decoration::BufferBlock);
+            let block = self.has_decoration(pointee, Decoration::Block)
+                || self.has_decoration(pointee, Decoration::BufferBlock);
             self.variables.push(InterfaceVar {
                 id,
                 name: self.names.get(&id).cloned(),
@@ -366,8 +432,13 @@ impl Lifted {
 
         // Functions.
         for (fi, f) in module.functions.iter().enumerate() {
-            let def = f.def.as_ref().ok_or_else(|| anyhow!("function {fi} has no OpFunction"))?;
-            let id = def.result_id.ok_or_else(|| anyhow!("OpFunction without result id"))?;
+            let def = f
+                .def
+                .as_ref()
+                .ok_or_else(|| anyhow!("function {fi} has no OpFunction"))?;
+            let id = def
+                .result_id
+                .ok_or_else(|| anyhow!("OpFunction without result id"))?;
             let ty = match def.operands.get(1) {
                 Some(Operand::IdRef(t)) => *t,
                 _ => bail!("OpFunction %{id} has no function type operand"),
@@ -398,12 +469,26 @@ impl Lifted {
                     match inst.class.opcode {
                         Op::SelectionMerge => {
                             if let Some(Operand::IdRef(m)) = inst.operands.first() {
-                                headers.insert(label, Structured { merge: *m, continue_target: None });
+                                headers.insert(
+                                    label,
+                                    Structured {
+                                        merge: *m,
+                                        continue_target: None,
+                                    },
+                                );
                             }
                         }
                         Op::LoopMerge => {
-                            if let [Operand::IdRef(m), Operand::IdRef(c), ..] = inst.operands.as_slice() {
-                                headers.insert(label, Structured { merge: *m, continue_target: Some(*c) });
+                            if let [Operand::IdRef(m), Operand::IdRef(c), ..] =
+                                inst.operands.as_slice()
+                            {
+                                headers.insert(
+                                    label,
+                                    Structured {
+                                        merge: *m,
+                                        continue_target: Some(*c),
+                                    },
+                                );
                             }
                         }
                         _ => {}
@@ -458,14 +543,28 @@ impl Lifted {
         Some(match inst.class.opcode {
             Op::TypeVoid => Type::Void,
             Op::TypeBool => Type::Bool,
-            Op::TypeInt => Type::Int { width: lit(0), signed: lit(1) != 0 },
+            Op::TypeInt => Type::Int {
+                width: lit(0),
+                signed: lit(1) != 0,
+            },
             Op::TypeFloat => Type::Float { width: lit(0) },
-            Op::TypeVector => Type::Vector { elem: id(0), count: lit(1) },
-            Op::TypeMatrix => Type::Matrix { column: id(0), columns: lit(1) },
+            Op::TypeVector => Type::Vector {
+                elem: id(0),
+                count: lit(1),
+            },
+            Op::TypeMatrix => Type::Matrix {
+                column: id(0),
+                columns: lit(1),
+            },
             // Length is a constant id; resolved in `array_len`.
-            Op::TypeArray => Type::Array { elem: id(0), len: id(1) },
+            Op::TypeArray => Type::Array {
+                elem: id(0),
+                len: id(1),
+            },
             Op::TypeRuntimeArray => Type::RuntimeArray { elem: id(0) },
-            Op::TypeStruct => Type::Struct { members: ops.iter().filter_map(|o| o.id_ref_any()).collect() },
+            Op::TypeStruct => Type::Struct {
+                members: ops.iter().filter_map(|o| o.id_ref_any()).collect(),
+            },
             Op::TypePointer => Type::Pointer {
                 storage: match ops.first() {
                     Some(Operand::StorageClass(s)) => *s,
@@ -490,7 +589,10 @@ impl Lifted {
             },
             Op::TypeSampler => Type::Sampler,
             Op::TypeSampledImage => Type::SampledImage { image: id(0) },
-            Op::TypeFunction => Type::Function { ret: id(0), params: ops.iter().skip(1).filter_map(|o| o.id_ref_any()).collect() },
+            Op::TypeFunction => Type::Function {
+                ret: id(0),
+                params: ops.iter().skip(1).filter_map(|o| o.id_ref_any()).collect(),
+            },
             op if inst.class.opname.starts_with("Type") => Type::Other(op),
             _ => return None,
         })
@@ -499,7 +601,9 @@ impl Lifted {
     // ---- queries -------------------------------------------------------------------------
 
     pub fn ty(&self, id: u32) -> Result<&Type> {
-        self.types.get(&id).ok_or_else(|| anyhow!("%{id} is not a type"))
+        self.types
+            .get(&id)
+            .ok_or_else(|| anyhow!("%{id} is not a type"))
     }
 
     /// Resolves the length of `OpTypeArray %id` (its length operand is a constant id).
@@ -512,37 +616,53 @@ impl Lifted {
     }
 
     pub fn has_decoration(&self, id: u32, d: Decoration) -> bool {
-        self.decorations.get(&id).map_or(false, |v| v.iter().any(|x| x.decoration == d))
+        self.decorations
+            .get(&id)
+            .is_some_and(|v| v.iter().any(|x| x.decoration == d))
     }
 
     pub fn decoration_u32(&self, id: u32, d: Decoration) -> Option<u32> {
-        self.decorations.get(&id)?.iter().find(|x| x.decoration == d).and_then(|x| match x.operands.first() {
-            Some(Operand::LiteralBit32(v)) => Some(*v),
-            _ => None,
-        })
+        self.decorations
+            .get(&id)?
+            .iter()
+            .find(|x| x.decoration == d)
+            .and_then(|x| match x.operands.first() {
+                Some(Operand::LiteralBit32(v)) => Some(*v),
+                _ => None,
+            })
     }
 
     pub fn builtin_of(&self, id: u32) -> Option<BuiltIn> {
-        self.decorations.get(&id)?.iter().find(|x| x.decoration == Decoration::BuiltIn).and_then(|x| match x.operands.first() {
-            Some(Operand::BuiltIn(b)) => Some(*b),
-            _ => None,
-        })
+        self.decorations
+            .get(&id)?
+            .iter()
+            .find(|x| x.decoration == Decoration::BuiltIn)
+            .and_then(|x| match x.operands.first() {
+                Some(Operand::BuiltIn(b)) => Some(*b),
+                _ => None,
+            })
     }
 
     pub fn member_decoration_u32(&self, st: u32, member: u32, d: Decoration) -> Option<u32> {
-        self.member_decorations.get(&(st, member))?.iter().find(|x| x.decoration == d).and_then(|x| match x.operands.first() {
-            Some(Operand::LiteralBit32(v)) => Some(*v),
-            _ => None,
-        })
+        self.member_decorations
+            .get(&(st, member))?
+            .iter()
+            .find(|x| x.decoration == d)
+            .and_then(|x| match x.operands.first() {
+                Some(Operand::LiteralBit32(v)) => Some(*v),
+                _ => None,
+            })
     }
 
     pub fn member_builtin(&self, st: u32, member: u32) -> Option<BuiltIn> {
-        self.member_decorations.get(&(st, member))?.iter().find(|x| x.decoration == Decoration::BuiltIn).and_then(|x| {
-            match x.operands.first() {
+        self.member_decorations
+            .get(&(st, member))?
+            .iter()
+            .find(|x| x.decoration == Decoration::BuiltIn)
+            .and_then(|x| match x.operands.first() {
                 Some(Operand::BuiltIn(b)) => Some(*b),
                 _ => None,
-            }
-        })
+            })
     }
 
     pub fn member_name(&self, st: u32, member: u32) -> Option<&str> {
@@ -555,11 +675,16 @@ impl Lifted {
 
     /// The first entry point, or an error.
     pub fn entry(&self) -> Result<&EntryPoint> {
-        self.entry_points.first().ok_or_else(|| anyhow!("module has no OpEntryPoint"))
+        self.entry_points
+            .first()
+            .ok_or_else(|| anyhow!("module has no OpEntryPoint"))
     }
 
     pub fn function(&self, id: u32) -> Result<(&FunctionInfo, &dr::Function)> {
-        let fi = *self.function_index.get(&id).ok_or_else(|| anyhow!("%{id} is not a function"))?;
+        let fi = *self
+            .function_index
+            .get(&id)
+            .ok_or_else(|| anyhow!("%{id} is not a function"))?;
         Ok((&self.functions[fi], &self.module.functions[fi]))
     }
 
@@ -569,9 +694,17 @@ impl Lifted {
             None => format!("%{id}"),
             Some(Type::Void) => "void".into(),
             Some(Type::Bool) => "bool".into(),
-            Some(Type::Int { width: 32, signed: true }) => "int".into(),
-            Some(Type::Int { width: 32, signed: false }) => "uint".into(),
-            Some(Type::Int { width, signed }) => format!("{}int{width}", if *signed { "" } else { "u" }),
+            Some(Type::Int {
+                width: 32,
+                signed: true,
+            }) => "int".into(),
+            Some(Type::Int {
+                width: 32,
+                signed: false,
+            }) => "uint".into(),
+            Some(Type::Int { width, signed }) => {
+                format!("{}int{width}", if *signed { "" } else { "u" })
+            }
             Some(Type::Float { width: 32 }) => "float".into(),
             Some(Type::Float { width: 64 }) => "double".into(),
             Some(Type::Float { width }) => format!("float{width}"),
@@ -592,15 +725,36 @@ impl Lifted {
                 _ => format!("mat{columns}x?"),
             },
             Some(Type::Array { elem, len }) => {
-                format!("{}[{}]", self.type_name(*elem), self.array_len(*len).map(|n| n.to_string()).unwrap_or("?".into()))
+                format!(
+                    "{}[{}]",
+                    self.type_name(*elem),
+                    self.array_len(*len)
+                        .map(|n| n.to_string())
+                        .unwrap_or("?".into())
+                )
             }
             Some(Type::RuntimeArray { elem }) => format!("{}[]", self.type_name(*elem)),
-            Some(Type::Struct { .. }) => format!("struct {}", self.names.get(&id).cloned().unwrap_or_else(|| format!("%{id}"))),
-            Some(Type::Pointer { storage, pointee }) => format!("{:?}* {}", storage, self.type_name(*pointee)),
-            Some(Type::Image { dim, sampled_type, .. }) => format!("{}image{:?}", self.sampled_prefix(*sampled_type), dim),
+            Some(Type::Struct { .. }) => format!(
+                "struct {}",
+                self.names
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("%{id}"))
+            ),
+            Some(Type::Pointer { storage, pointee }) => {
+                format!("{:?}* {}", storage, self.type_name(*pointee))
+            }
+            Some(Type::Image {
+                dim, sampled_type, ..
+            }) => format!("{}image{:?}", self.sampled_prefix(*sampled_type), dim),
             Some(Type::Sampler) => "sampler".into(),
             Some(Type::SampledImage { image }) => match self.types.get(image) {
-                Some(Type::Image { dim, sampled_type, arrayed, .. }) => format!(
+                Some(Type::Image {
+                    dim,
+                    sampled_type,
+                    arrayed,
+                    ..
+                }) => format!(
                     "{}sampler{}{}",
                     self.sampled_prefix(*sampled_type),
                     match dim {
@@ -615,7 +769,15 @@ impl Lifted {
                 _ => "sampler?".into(),
             },
             Some(Type::Function { ret, params }) => {
-                format!("{}({})", self.type_name(*ret), params.iter().map(|p| self.type_name(*p)).collect::<Vec<_>>().join(", "))
+                format!(
+                    "{}({})",
+                    self.type_name(*ret),
+                    params
+                        .iter()
+                        .map(|p| self.type_name(*p))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
             }
             Some(Type::Other(op)) => format!("{op:?}"),
         }
@@ -637,14 +799,22 @@ impl Lifted {
             for b in &f.blocks {
                 for inst in &b.instructions {
                     let key = if inst.class.opcode == Op::ExtInst {
-                        let set = inst.operands.first().and_then(|o| o.id_ref_any()).unwrap_or(0);
+                        let set = inst
+                            .operands
+                            .first()
+                            .and_then(|o| o.id_ref_any())
+                            .unwrap_or(0);
                         let n = match inst.operands.get(1) {
                             Some(Operand::LiteralExtInstInteger(n)) => *n,
                             _ => 0,
                         };
-                        let set_name = self.ext_inst_imports.get(&set).map(|s| s.as_str()).unwrap_or("?");
+                        let set_name = self
+                            .ext_inst_imports
+                            .get(&set)
+                            .map(|s| s.as_str())
+                            .unwrap_or("?");
                         if set_name == "GLSL.std.450" {
-                            match spirv::GLOp::from_u32(n) {
+                            match spirv::GlslStd450Op::from_u32(n) {
                                 Some(g) => format!("ExtInst:{g:?}"),
                                 None => format!("ExtInst:GLSL.std.450#{n}"),
                             }
@@ -701,13 +871,17 @@ pub fn roundtrip(words: &[u32]) -> Result<(Lifted, Vec<u32>, RoundTrip)> {
     let lifted = Lifted::load(words)?;
     let out = lifted.assemble();
     let body_identical = words.len() >= 5 && out.len() >= 5 && out[5..] == words[5..];
-    let first_diff_word = out.iter().zip(words.iter()).position(|(a, b)| a != b).or_else(|| {
-        if out.len() != words.len() {
-            Some(out.len().min(words.len()))
-        } else {
-            None
-        }
-    });
+    let first_diff_word = out
+        .iter()
+        .zip(words.iter())
+        .position(|(a, b)| a != b)
+        .or_else(|| {
+            if out.len() != words.len() {
+                Some(out.len().min(words.len()))
+            } else {
+                None
+            }
+        });
     let rt = RoundTrip {
         header_in: words[..5.min(words.len())].to_vec(),
         header_out: out[..5.min(out.len())].to_vec(),

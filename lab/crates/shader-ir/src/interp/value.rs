@@ -1,7 +1,15 @@
 //! Runtime values and numeric helpers.
 
-use anyhow::{anyhow, bail, Result};
-use std::ops::{Add, Div, Mul, Neg, Rem, Sub};
+use std::ops::Add;
+use std::ops::Div;
+use std::ops::Mul;
+use std::ops::Neg;
+use std::ops::Rem;
+use std::ops::Sub;
+
+use anyhow::Result;
+use anyhow::anyhow;
+use anyhow::bail;
 
 /// Numeric mode of the interpreter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,7 +107,10 @@ impl Value {
         match self {
             Value::I32(x) => Ok(*x as u32),
             Value::U32(x) => Ok(*x),
-            other => Err(anyhow!("expected an integer scalar, got {}", other.describe())),
+            other => Err(anyhow!(
+                "expected an integer scalar, got {}",
+                other.describe()
+            )),
         }
     }
     #[inline]
@@ -108,7 +119,10 @@ impl Value {
             Value::I32(x) if *x >= 0 => Ok(*x as usize),
             Value::I32(x) => Err(anyhow!("negative index {x}")),
             Value::U32(x) => Ok(*x as usize),
-            other => Err(anyhow!("expected an integer index, got {}", other.describe())),
+            other => Err(anyhow!(
+                "expected an integer index, got {}",
+                other.describe()
+            )),
         }
     }
     #[inline]
@@ -149,18 +163,29 @@ impl Value {
 /// Applies `f` to every scalar leaf of a value (vectors and matrices recurse).
 pub fn map1(v: &Value, f: &mut dyn FnMut(&Value) -> Result<Value>) -> Result<Value> {
     match v {
-        Value::V(xs) => Ok(Value::V(xs.iter().map(|x| map1(x, f)).collect::<Result<_>>()?)),
+        Value::V(xs) => Ok(Value::V(
+            xs.iter().map(|x| map1(x, f)).collect::<Result<_>>()?,
+        )),
         s => f(s),
     }
 }
 
-pub fn map2(a: &Value, b: &Value, f: &mut dyn FnMut(&Value, &Value) -> Result<Value>) -> Result<Value> {
+pub fn map2(
+    a: &Value,
+    b: &Value,
+    f: &mut dyn FnMut(&Value, &Value) -> Result<Value>,
+) -> Result<Value> {
     match (a, b) {
         (Value::V(xs), Value::V(ys)) => {
             if xs.len() != ys.len() {
                 bail!("component count mismatch {} vs {}", xs.len(), ys.len());
             }
-            Ok(Value::V(xs.iter().zip(ys).map(|(x, y)| map2(x, y, f)).collect::<Result<_>>()?))
+            Ok(Value::V(
+                xs.iter()
+                    .zip(ys)
+                    .map(|(x, y)| map2(x, y, f))
+                    .collect::<Result<_>>()?,
+            ))
         }
         (Value::V(_), _) | (_, Value::V(_)) => bail!("mixed composite and scalar operands"),
         (x, y) => f(x, y),
@@ -176,13 +201,24 @@ pub fn map3(
     match (a, b, c) {
         (Value::V(xs), Value::V(ys), Value::V(zs)) => {
             if xs.len() != ys.len() || xs.len() != zs.len() {
-                bail!("component count mismatch {} / {} / {}", xs.len(), ys.len(), zs.len());
+                bail!(
+                    "component count mismatch {} / {} / {}",
+                    xs.len(),
+                    ys.len(),
+                    zs.len()
+                );
             }
             Ok(Value::V(
-                xs.iter().zip(ys).zip(zs).map(|((x, y), z)| map3(x, y, z, f)).collect::<Result<_>>()?,
+                xs.iter()
+                    .zip(ys)
+                    .zip(zs)
+                    .map(|((x, y), z)| map3(x, y, z, f))
+                    .collect::<Result<_>>()?,
             ))
         }
-        (Value::V(_), _, _) | (_, Value::V(_), _) | (_, _, Value::V(_)) => bail!("mixed composite and scalar operands"),
+        (Value::V(_), _, _) | (_, Value::V(_), _) | (_, _, Value::V(_)) => {
+            bail!("mixed composite and scalar operands")
+        }
         (x, y, z) => f(x, y, z),
     }
 }
@@ -393,11 +429,7 @@ impl Fp {
     }
     #[inline]
     pub fn step(self, edge: f64, x: f64) -> f64 {
-        if x < edge {
-            0.0
-        } else {
-            1.0
-        }
+        if x < edge { 0.0 } else { 1.0 }
     }
     #[inline]
     pub fn smoothstep(self, e0: f64, e1: f64, x: f64) -> f64 {

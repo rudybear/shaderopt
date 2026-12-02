@@ -18,15 +18,18 @@ pub mod passes;
 
 /// Reads a `.spv` file into words (little endian).
 pub fn read_spv(path: &std::path::Path) -> anyhow::Result<Vec<u32>> {
-    let bytes = std::fs::read(path)
-        .map_err(|e| anyhow::anyhow!("cannot read {}: {e}", path.display()))?;
+    let bytes =
+        std::fs::read(path).map_err(|e| anyhow::anyhow!("cannot read {}: {e}", path.display()))?;
     words_from_bytes(&bytes)
 }
 
 /// Converts raw SPIR-V bytes into words, honoring the magic-number endianness.
 pub fn words_from_bytes(bytes: &[u8]) -> anyhow::Result<Vec<u32>> {
-    if bytes.len() % 4 != 0 || bytes.len() < 20 {
-        anyhow::bail!("SPIR-V binary has {} bytes; expected a multiple of 4 and >= 20", bytes.len());
+    if !bytes.len().is_multiple_of(4) || bytes.len() < 20 {
+        anyhow::bail!(
+            "SPIR-V binary has {} bytes; expected a multiple of 4 and >= 20",
+            bytes.len()
+        );
     }
     let le = |c: &[u8]| u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
     let be = |c: &[u8]| u32::from_be_bytes([c[0], c[1], c[2], c[3]]);

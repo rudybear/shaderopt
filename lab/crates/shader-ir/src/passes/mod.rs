@@ -9,8 +9,8 @@
 //!
 //! Passes: [`fold`], [`dce`], [`cse`], [`ident`], [`unroll`], [`divconst`], [`powspec`],
 //! [`select`]; [`run_pipeline`] applies a list of them and repeats the cleanup passes
-//! `fold,dce,cse,ident` to a fixed point after every other pass. [`validate`] runs the
-//! spirv-tools validator in-process. The M3 precision demotion ([`demote`], `shader-ir demote`)
+//! `fold,dce,cse,ident` to a fixed point after every other pass. [`validate`] runs spirv-val
+//! ([`spirv_val`]) on the assembled module. The M3 precision demotion ([`demote`], `shader-ir demote`)
 //! is a separate transform with its own class `lossy` (the value changes by design).
 
 pub mod approx;
@@ -27,11 +27,25 @@ pub mod powspec;
 pub mod select;
 pub mod unroll;
 
-use crate::lift::{Lifted, Site, Type};
-use anyhow::{anyhow, bail, Result};
-use rspirv::dr::{self, Operand};
-use spirv::{Op, StorageClass};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Command;
+use std::process::Stdio;
+
+use anyhow::Context;
+use anyhow::Result;
+use anyhow::bail;
+use rspirv::dr::Operand;
+use rspirv::dr::{self};
+use spirv::Op;
+use spirv::StorageClass;
+
+use crate::lift::Lifted;
+use crate::lift::Site;
+use crate::lift::Type;
 
 /// The correctness class of an edit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -98,19 +112,27 @@ pub struct Opts {
 
 impl Default for Opts {
     fn default() -> Self {
-        Opts { max_unroll: 16, max_select_arm: 32, only_op: None, max_rounds: 10, exact_only: false }
+        Opts {
+            max_unroll: 16,
+            max_select_arm: 32,
+            only_op: None,
+            max_rounds: 10,
+            exact_only: false,
+        }
     }
 }
 
 impl Opts {
     /// True when `id` may be edited under `--only-op`.
     pub fn allows(&self, id: u32) -> bool {
-        self.only_op.map_or(true, |o| o == id)
+        self.only_op.is_none_or(|o| o == id)
     }
 }
 
 pub const CLEANUP: [&str; 4] = ["fold", "dce", "cse", "ident"];
-pub const ALL_PASSES: [&str; 8] = ["fold", "dce", "cse", "ident", "unroll", "divconst", "powspec", "select"];
+pub const ALL_PASSES: [&str; 8] = [
+    "fold", "dce", "cse", "ident", "unroll", "divconst", "powspec", "select",
+];
 
 /// Runs one pass by name; returns the number of changes.
 pub fn run_pass(name: &str, l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) -> Result<usize> {
@@ -123,14 +145,22 @@ pub fn run_pass(name: &str, l: &mut Lifted, ops: &mut Vec<EditOp>, opts: &Opts) 
         "divconst" => divconst::run(l, ops, opts),
         "powspec" => powspec::run(l, ops, opts),
         "select" => select::run(l, ops, opts),
-        other => bail!("unknown pass {other:?}; passes are {}", ALL_PASSES.join(",")),
+        other => bail!(
+            "unknown pass {other:?}; passes are {}",
+            ALL_PASSES.join(",")
+        ),
     })
 }
 
 /// Applies `passes` in order. The cleanup passes among them (`fold,dce,cse,ident`, in their
 /// listed order) are repeated to a fixed point (at most `opts.max_rounds` rounds) after every
 /// other pass and at the end. Returns the change count per pass name, in first-use order.
-pub fn run_pipeline(l: &mut Lifted, passes: &[String], ops: &mut Vec<EditOp>, opts: &Opts) -> Result<Vec<(String, usize)>> {
+pub fn run_pipeline(
+    l: &mut Lifted,
+    passes: &[String],
+    ops: &mut Vec<EditOp>,
+    opts: &Opts,
+) -> Result<Vec<(String, usize)>> {
     for p in passes {
         if !ALL_PASSES.contains(&p.as_str()) {
             bail!("unknown pass {p:?}; passes are {}", ALL_PASSES.join(","));
@@ -153,20 +183,21 @@ pub fn run_pipeline(l: &mut Lifted, passes: &[String], ops: &mut Vec<EditOp>, op
         }
         v
     };
-    let fixed_point = |l: &mut Lifted, ops: &mut Vec<EditOp>, counts: &mut Vec<(String, usize)>| -> Result<()> {
-        for _ in 0..opts.max_rounds {
-            let mut changed = 0;
-            for p in &cleanup {
-                let n = run_pass(p, l, ops, opts)?;
-                bump(p, n, counts);
-                changed += n;
+    let fixed_point =
+        |l: &mut Lifted, ops: &mut Vec<EditOp>, counts: &mut Vec<(String, usize)>| -> Result<()> {
+            for _ in 0..opts.max_rounds {
+                let mut changed = 0;
+                for p in &cleanup {
+                    let n = run_pass(p, l, ops, opts)?;
+                    bump(p, n, counts);
+                    changed += n;
+                }
+                if changed == 0 {
+                    break;
+                }
             }
-            if changed == 0 {
-                break;
-            }
-        }
-        Ok(())
-    };
+            Ok(())
+        };
     for p in passes {
         let n = run_pass(p, l, ops, opts)?;
         bump(p, n, &mut counts);
@@ -180,11 +211,49 @@ pub fn run_pipeline(l: &mut Lifted, passes: &[String], ops: &mut Vec<EditOp>, op
     Ok(counts)
 }
 
-/// Validates assembled words with the in-process spirv-tools validator.
+/// The spirv-val that [`validate`] runs: `LAB_SPIRV_VAL` (labtool sets it to the tool it resolved),
+/// else `spirv-val` from `PATH`.
+pub fn spirv_val() -> PathBuf {
+    std::env::var_os("LAB_SPIRV_VAL").map_or_else(
+        || PathBuf::from(format!("spirv-val{}", std::env::consts::EXE_SUFFIX)),
+        PathBuf::from,
+    )
+}
+
+/// Validates assembled words with [`spirv_val`].
 pub fn validate(words: &[u32]) -> Result<()> {
-    use spirv_tools::val::Validator;
-    let v = spirv_tools::val::create(None);
-    v.validate(words, None).map_err(|e| anyhow!("spirv-val: {e}"))
+    validate_with(&spirv_val(), words)
+}
+
+/// Validates assembled words with the given spirv-val, fed through stdin. The error carries the
+/// validator's diagnostic.
+pub fn validate_with(spirv_val: &Path, words: &[u32]) -> Result<()> {
+    let mut child = Command::new(spirv_val)
+        .arg("-")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| {
+            format!(
+                "cannot run spirv-val at {}; set LAB_SPIRV_VAL or put spirv-val on PATH",
+                spirv_val.display()
+            )
+        })?;
+    let mut stdin = child.stdin.take().expect("stdin should be piped");
+    let bytes = crate::bytes_from_words(words);
+    let writer = std::thread::spawn(move || stdin.write_all(&bytes));
+    let out = child.wait_with_output().context("spirv-val")?;
+    let written = writer.join().expect("the stdin writer should not panic");
+    // A validator that stops reading early breaks the pipe; its diagnostic is the useful error.
+    if !out.status.success() {
+        bail!(
+            "spirv-val: {}{}",
+            String::from_utf8_lossy(&out.stderr).trim_end(),
+            String::from_utf8_lossy(&out.stdout).trim_end()
+        );
+    }
+    written.context("writing the module to spirv-val")
 }
 
 // ---- shared helpers ------------------------------------------------------------------------
@@ -200,7 +269,11 @@ pub fn fresh_id(l: &mut Lifted) -> u32 {
 
 /// Total number of instructions in function bodies (labels excluded).
 pub fn instruction_count(l: &Lifted) -> usize {
-    l.module.functions.iter().map(|f| f.blocks.iter().map(|b| b.instructions.len()).sum::<usize>()).sum()
+    l.module
+        .functions
+        .iter()
+        .map(|f| f.blocks.iter().map(|b| b.instructions.len()).sum::<usize>())
+        .sum()
 }
 
 pub fn id_op(inst: &dr::Instruction, i: usize) -> Option<u32> {
@@ -215,7 +288,7 @@ pub fn lit_op(inst: &dr::Instruction, i: usize) -> Option<u32> {
 }
 
 /// The GLSL.std.450 instruction of an `OpExtInst`, if the set is GLSL.std.450.
-pub fn glsl_op(l: &Lifted, inst: &dr::Instruction) -> Option<spirv::GLOp> {
+pub fn glsl_op(l: &Lifted, inst: &dr::Instruction) -> Option<spirv::GlslStd450Op> {
     if inst.class.opcode != Op::ExtInst {
         return None;
     }
@@ -224,7 +297,7 @@ pub fn glsl_op(l: &Lifted, inst: &dr::Instruction) -> Option<spirv::GLOp> {
         return None;
     }
     match inst.operands.get(1) {
-        Some(Operand::LiteralExtInstInteger(n)) => spirv::GLOp::from_u32(*n),
+        Some(Operand::LiteralExtInstInteger(n)) => spirv::GlslStd450Op::from_u32(*n),
         _ => None,
     }
 }
@@ -248,7 +321,11 @@ pub fn describe(l: &Lifted, inst: &dr::Instruction) -> String {
 
 /// Uses of `id` that are not debug names or decorations.
 pub fn real_uses<'a>(l: &'a Lifted, id: u32) -> impl Iterator<Item = &'a Site> + 'a {
-    l.uses.get(&id).into_iter().flatten().filter(|s| !matches!(s, Site::DebugName(_) | Site::Annotation(_)))
+    l.uses
+        .get(&id)
+        .into_iter()
+        .flatten()
+        .filter(|s| !matches!(s, Site::DebugName(_) | Site::Annotation(_)))
 }
 
 pub fn has_real_uses(l: &Lifted, id: u32) -> bool {
@@ -257,7 +334,14 @@ pub fn has_real_uses(l: &Lifted, id: u32) -> bool {
 
 pub fn inst_at<'a>(l: &'a Lifted, site: Site) -> Option<&'a dr::Instruction> {
     match site {
-        Site::Inst(f, b, i) => l.module.functions.get(f)?.blocks.get(b)?.instructions.get(i),
+        Site::Inst(f, b, i) => l
+            .module
+            .functions
+            .get(f)?
+            .blocks
+            .get(b)?
+            .instructions
+            .get(i),
         Site::Global(i) => l.module.types_global_values.get(i),
         _ => None,
     }
@@ -291,7 +375,8 @@ pub fn remove_defs(l: &mut Lifted, ids: &HashSet<u32>) {
     }
     for f in &mut l.module.functions {
         for b in &mut f.blocks {
-            b.instructions.retain(|i| !i.result_id.map_or(false, |r| ids.contains(&r)));
+            b.instructions
+                .retain(|i| !i.result_id.is_some_and(|r| ids.contains(&r)));
         }
     }
     remove_metadata(l, ids);
@@ -299,7 +384,12 @@ pub fn remove_defs(l: &mut Lifted, ids: &HashSet<u32>) {
 
 /// Drops `OpName`/`OpMemberName`/`OpDecorate`/`OpMemberDecorate` records targeting the ids.
 pub fn remove_metadata(l: &mut Lifted, ids: &HashSet<u32>) {
-    let targets = |i: &dr::Instruction| i.operands.first().and_then(|o| o.id_ref_any()).map_or(false, |t| ids.contains(&t));
+    let targets = |i: &dr::Instruction| {
+        i.operands
+            .first()
+            .and_then(|o| o.id_ref_any())
+            .is_some_and(|t| ids.contains(&t))
+    };
     l.module.debug_names.retain(|i| !targets(i));
     l.module.annotations.retain(|i| !targets(i));
 }
@@ -330,7 +420,7 @@ pub fn pointer_root(l: &Lifted, ptr: u32) -> Option<(u32, StorageClass)> {
                 return match inst.operands.first() {
                     Some(Operand::StorageClass(s)) => Some((cur, *s)),
                     _ => None,
-                }
+                };
             }
             Op::AccessChain | Op::InBoundsAccessChain | Op::PtrAccessChain | Op::CopyObject => {
                 cur = id_op(inst, 0)?;
@@ -343,7 +433,13 @@ pub fn pointer_root(l: &Lifted, ptr: u32) -> Option<(u32, StorageClass)> {
 
 /// Storage classes whose memory never changes during an invocation.
 pub fn is_readonly_storage(s: StorageClass) -> bool {
-    matches!(s, StorageClass::Uniform | StorageClass::UniformConstant | StorageClass::PushConstant | StorageClass::Input)
+    matches!(
+        s,
+        StorageClass::Uniform
+            | StorageClass::UniformConstant
+            | StorageClass::PushConstant
+            | StorageClass::Input
+    )
 }
 
 /// Result-producing instructions with no side effects: safe to delete when unused.
@@ -353,29 +449,143 @@ pub fn is_pure(l: &Lifted, inst: &dr::Instruction) -> bool {
     }
     use Op::*;
     match inst.class.opcode {
-        Variable => matches!(inst.operands.first(), Some(Operand::StorageClass(StorageClass::Function))),
+        Variable => matches!(
+            inst.operands.first(),
+            Some(Operand::StorageClass(StorageClass::Function))
+        ),
         ExtInst => glsl_op(l, inst).is_some(),
-        Undef | Load | AccessChain | InBoundsAccessChain | PtrAccessChain | ArrayLength | CompositeConstruct
-        | CompositeExtract | CompositeInsert | VectorShuffle | VectorExtractDynamic | VectorInsertDynamic | CopyObject
-        | CopyLogical | Transpose | SampledImage | Image | ImageSampleImplicitLod | ImageSampleExplicitLod
-        | ImageSampleDrefImplicitLod | ImageSampleDrefExplicitLod | ImageSampleProjImplicitLod
-        | ImageSampleProjExplicitLod | ImageSampleProjDrefImplicitLod | ImageSampleProjDrefExplicitLod | ImageFetch
-        | ImageGather | ImageDrefGather | ImageRead | ImageQuerySize | ImageQuerySizeLod | ImageQueryLevels
-        | ImageQueryLod | ImageQueryFormat | ImageQueryOrder | ImageQuerySamples | ConvertFToU | ConvertFToS
-        | ConvertSToF | ConvertUToF | UConvert | SConvert | FConvert | QuantizeToF16 | ConvertPtrToU | ConvertUToPtr
-        | Bitcast | SNegate | FNegate | IAdd | FAdd | ISub | FSub | IMul | FMul | UDiv | SDiv | FDiv | UMod | SRem
-        | SMod | FRem | FMod | VectorTimesScalar | MatrixTimesScalar | VectorTimesMatrix | MatrixTimesVector
-        | MatrixTimesMatrix | OuterProduct | Dot | IAddCarry | ISubBorrow | UMulExtended | SMulExtended | Any | All
-        | IsNan | IsInf | IsFinite | IsNormal | SignBitSet | LogicalEqual | LogicalNotEqual | LogicalOr | LogicalAnd
-        | LogicalNot | Select | IEqual | INotEqual | UGreaterThan | SGreaterThan | UGreaterThanEqual
-        | SGreaterThanEqual | ULessThan | SLessThan | ULessThanEqual | SLessThanEqual | FOrdEqual | FUnordEqual
-        | FOrdNotEqual | FUnordNotEqual | FOrdLessThan | FUnordLessThan | FOrdGreaterThan | FUnordGreaterThan
-        | FOrdLessThanEqual | FUnordLessThanEqual | FOrdGreaterThanEqual | FUnordGreaterThanEqual
-        | ShiftRightLogical | ShiftRightArithmetic | ShiftLeftLogical | BitwiseOr | BitwiseXor | BitwiseAnd | Not
-        | BitFieldInsert | BitFieldSExtract | BitFieldUExtract | BitReverse | BitCount | DPdx | DPdy | Fwidth
-        | DPdxFine | DPdyFine | FwidthFine | DPdxCoarse | DPdyCoarse | FwidthCoarse | Phi | IsHelperInvocationEXT => {
-            true
-        }
+        Undef
+        | Load
+        | AccessChain
+        | InBoundsAccessChain
+        | PtrAccessChain
+        | ArrayLength
+        | CompositeConstruct
+        | CompositeExtract
+        | CompositeInsert
+        | VectorShuffle
+        | VectorExtractDynamic
+        | VectorInsertDynamic
+        | CopyObject
+        | CopyLogical
+        | Transpose
+        | SampledImage
+        | Image
+        | ImageSampleImplicitLod
+        | ImageSampleExplicitLod
+        | ImageSampleDrefImplicitLod
+        | ImageSampleDrefExplicitLod
+        | ImageSampleProjImplicitLod
+        | ImageSampleProjExplicitLod
+        | ImageSampleProjDrefImplicitLod
+        | ImageSampleProjDrefExplicitLod
+        | ImageFetch
+        | ImageGather
+        | ImageDrefGather
+        | ImageRead
+        | ImageQuerySize
+        | ImageQuerySizeLod
+        | ImageQueryLevels
+        | ImageQueryLod
+        | ImageQueryFormat
+        | ImageQueryOrder
+        | ImageQuerySamples
+        | ConvertFToU
+        | ConvertFToS
+        | ConvertSToF
+        | ConvertUToF
+        | UConvert
+        | SConvert
+        | FConvert
+        | QuantizeToF16
+        | ConvertPtrToU
+        | ConvertUToPtr
+        | Bitcast
+        | SNegate
+        | FNegate
+        | IAdd
+        | FAdd
+        | ISub
+        | FSub
+        | IMul
+        | FMul
+        | UDiv
+        | SDiv
+        | FDiv
+        | UMod
+        | SRem
+        | SMod
+        | FRem
+        | FMod
+        | VectorTimesScalar
+        | MatrixTimesScalar
+        | VectorTimesMatrix
+        | MatrixTimesVector
+        | MatrixTimesMatrix
+        | OuterProduct
+        | Dot
+        | IAddCarry
+        | ISubBorrow
+        | UMulExtended
+        | SMulExtended
+        | Any
+        | All
+        | IsNan
+        | IsInf
+        | IsFinite
+        | IsNormal
+        | SignBitSet
+        | LogicalEqual
+        | LogicalNotEqual
+        | LogicalOr
+        | LogicalAnd
+        | LogicalNot
+        | Select
+        | IEqual
+        | INotEqual
+        | UGreaterThan
+        | SGreaterThan
+        | UGreaterThanEqual
+        | SGreaterThanEqual
+        | ULessThan
+        | SLessThan
+        | ULessThanEqual
+        | SLessThanEqual
+        | FOrdEqual
+        | FUnordEqual
+        | FOrdNotEqual
+        | FUnordNotEqual
+        | FOrdLessThan
+        | FUnordLessThan
+        | FOrdGreaterThan
+        | FUnordGreaterThan
+        | FOrdLessThanEqual
+        | FUnordLessThanEqual
+        | FOrdGreaterThanEqual
+        | FUnordGreaterThanEqual
+        | ShiftRightLogical
+        | ShiftRightArithmetic
+        | ShiftLeftLogical
+        | BitwiseOr
+        | BitwiseXor
+        | BitwiseAnd
+        | Not
+        | BitFieldInsert
+        | BitFieldSExtract
+        | BitFieldUExtract
+        | BitReverse
+        | BitCount
+        | DPdx
+        | DPdy
+        | Fwidth
+        | DPdxFine
+        | DPdyFine
+        | FwidthFine
+        | DPdxCoarse
+        | DPdyCoarse
+        | FwidthCoarse
+        | Phi
+        | IsHelperInvocationEXT => true,
         _ => false,
     }
 }
@@ -388,17 +598,47 @@ pub fn is_cse_candidate(l: &Lifted, inst: &dr::Instruction) -> bool {
     }
     use Op::*;
     match inst.class.opcode {
-        Variable | Phi | Undef | IsHelperInvocationEXT | DPdx | DPdy | Fwidth | DPdxFine | DPdyFine | FwidthFine
-        | DPdxCoarse | DPdyCoarse | FwidthCoarse | SampledImage | Image | ImageSampleImplicitLod
-        | ImageSampleExplicitLod | ImageSampleDrefImplicitLod | ImageSampleDrefExplicitLod
-        | ImageSampleProjImplicitLod | ImageSampleProjExplicitLod | ImageSampleProjDrefImplicitLod
-        | ImageSampleProjDrefExplicitLod | ImageFetch | ImageGather | ImageDrefGather | ImageRead | ImageQuerySize
-        | ImageQuerySizeLod | ImageQueryLevels | ImageQueryLod | ImageQueryFormat | ImageQueryOrder
-        | ImageQuerySamples | ArrayLength => false,
+        Variable
+        | Phi
+        | Undef
+        | IsHelperInvocationEXT
+        | DPdx
+        | DPdy
+        | Fwidth
+        | DPdxFine
+        | DPdyFine
+        | FwidthFine
+        | DPdxCoarse
+        | DPdyCoarse
+        | FwidthCoarse
+        | SampledImage
+        | Image
+        | ImageSampleImplicitLod
+        | ImageSampleExplicitLod
+        | ImageSampleDrefImplicitLod
+        | ImageSampleDrefExplicitLod
+        | ImageSampleProjImplicitLod
+        | ImageSampleProjExplicitLod
+        | ImageSampleProjDrefImplicitLod
+        | ImageSampleProjDrefExplicitLod
+        | ImageFetch
+        | ImageGather
+        | ImageDrefGather
+        | ImageRead
+        | ImageQuerySize
+        | ImageQuerySizeLod
+        | ImageQueryLevels
+        | ImageQueryLod
+        | ImageQueryFormat
+        | ImageQueryOrder
+        | ImageQuerySamples
+        | ArrayLength => false,
         Load => {
             // Only a plain load (no memory-access operands) from read-only memory.
             inst.operands.len() == 1
-                && id_op(inst, 0).and_then(|p| pointer_root(l, p)).map_or(false, |(_, s)| is_readonly_storage(s))
+                && id_op(inst, 0)
+                    .and_then(|p| pointer_root(l, p))
+                    .is_some_and(|(_, s)| is_readonly_storage(s))
         }
         _ => true,
     }
@@ -413,18 +653,52 @@ pub fn is_speculatable(l: &Lifted, inst: &dr::Instruction) -> bool {
     }
     use Op::*;
     match inst.class.opcode {
-        Variable | Phi | IsHelperInvocationEXT | DPdx | DPdy | Fwidth | DPdxFine | DPdyFine | FwidthFine
-        | DPdxCoarse | DPdyCoarse | FwidthCoarse | SampledImage | Image | ImageSampleImplicitLod
-        | ImageSampleExplicitLod | ImageSampleDrefImplicitLod | ImageSampleDrefExplicitLod
-        | ImageSampleProjImplicitLod | ImageSampleProjExplicitLod | ImageSampleProjDrefImplicitLod
-        | ImageSampleProjDrefExplicitLod | ImageFetch | ImageGather | ImageDrefGather | ImageRead | ImageQuerySize
-        | ImageQuerySizeLod | ImageQueryLevels | ImageQueryLod | ImageQueryFormat | ImageQueryOrder
-        | ImageQuerySamples | ArrayLength => false,
+        Variable
+        | Phi
+        | IsHelperInvocationEXT
+        | DPdx
+        | DPdy
+        | Fwidth
+        | DPdxFine
+        | DPdyFine
+        | FwidthFine
+        | DPdxCoarse
+        | DPdyCoarse
+        | FwidthCoarse
+        | SampledImage
+        | Image
+        | ImageSampleImplicitLod
+        | ImageSampleExplicitLod
+        | ImageSampleDrefImplicitLod
+        | ImageSampleDrefExplicitLod
+        | ImageSampleProjImplicitLod
+        | ImageSampleProjExplicitLod
+        | ImageSampleProjDrefImplicitLod
+        | ImageSampleProjDrefExplicitLod
+        | ImageFetch
+        | ImageGather
+        | ImageDrefGather
+        | ImageRead
+        | ImageQuerySize
+        | ImageQuerySizeLod
+        | ImageQueryLevels
+        | ImageQueryLod
+        | ImageQueryFormat
+        | ImageQueryOrder
+        | ImageQuerySamples
+        | ArrayLength => false,
         ExtInst => !matches!(
             glsl_op(l, inst),
-            Some(spirv::GLOp::InterpolateAtCentroid | spirv::GLOp::InterpolateAtSample | spirv::GLOp::InterpolateAtOffset)
+            Some(
+                spirv::GlslStd450Op::InterpolateAtCentroid
+                    | spirv::GlslStd450Op::InterpolateAtSample
+                    | spirv::GlslStd450Op::InterpolateAtOffset
+            )
         ),
-        Load => inst.operands.len() == 1 && id_op(inst, 0).map_or(false, |p| pointer_has_constant_indices(l, p)),
+        Load => {
+            inst.operands.len() == 1
+                && id_op(inst, 0).is_some_and(|p| pointer_has_constant_indices(l, p))
+        }
         _ => true,
     }
 }
@@ -433,14 +707,23 @@ pub fn is_speculatable(l: &Lifted, inst: &dr::Instruction) -> bool {
 pub fn pointer_has_constant_indices(l: &Lifted, ptr: u32) -> bool {
     let mut cur = ptr;
     for _ in 0..64 {
-        let Some(inst) = def_inst(l, cur) else { return false };
+        let Some(inst) = def_inst(l, cur) else {
+            return false;
+        };
         match inst.class.opcode {
             Op::Variable => return true,
             Op::AccessChain | Op::InBoundsAccessChain => {
-                if !inst.operands.iter().skip(1).all(|o| o.id_ref_any().map_or(false, |i| l.constants.contains_key(&i))) {
+                if !inst
+                    .operands
+                    .iter()
+                    .skip(1)
+                    .all(|o| o.id_ref_any().is_some_and(|i| l.constants.contains_key(&i)))
+                {
                     return false;
                 }
-                let Some(b) = id_op(inst, 0) else { return false };
+                let Some(b) = id_op(inst, 0) else {
+                    return false;
+                };
                 cur = b;
             }
             _ => return false,
