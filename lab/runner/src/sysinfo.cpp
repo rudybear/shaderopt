@@ -1,16 +1,20 @@
-#include <limits>
 #include "sysinfo.h"
 
+#include <array>
 #include <cstdio>
 #include <cstdlib>
-#include <filesystem>
+#include <filesystem> // @manual -- used by the Android-only telemetry path.
+#if defined(__ANDROID__)
 #include <fstream>
+#endif
+#include <limits>
 #include <map>
+#include <nlohmann/json.hpp>
 #include <string>
+#include <sys/stat.h>
+#include <sys/utsname.h>
 #include <utility>
 #include <vector>
-#include <sys/utsname.h>
-#include <sys/stat.h>
 
 namespace shaderlab {
 
@@ -24,7 +28,7 @@ std::string osString() {
 
 namespace {
 
-std::string trim(std::string s) {
+std::string trim(const std::string& s) {
   const size_t a = s.find_first_not_of(" \t\r\n");
   const size_t b = s.find_last_not_of(" \t\r\n");
   return a == std::string::npos ? "" : s.substr(a, b - a + 1);
@@ -49,16 +53,16 @@ std::string runCommand(const char* cmd, size_t maxBytes = 1 << 16) {
     return "";
   }
   std::string out;
-  char buf[4096];
+  std::array<char, 4096> buf{};
   size_t n = 0;
-  while ((n = fread(buf, 1, sizeof(buf), f)) > 0 && out.size() < maxBytes) {
-    out.append(buf, n);
+  while ((n = fread(buf.data(), 1, buf.size(), f)) > 0 && out.size() < maxBytes) {
+    out.append(buf.data(), n);
   }
   const int rc = pclose(f);
   return rc == 0 ? out : "";
 }
 
-std::vector<std::string> lines(const std::string& s) {
+[[maybe_unused]] std::vector<std::string> lines(const std::string& s) {
   std::vector<std::string> v;
   size_t start = 0;
   while (start < s.size()) {
@@ -72,7 +76,7 @@ std::vector<std::string> lines(const std::string& s) {
   return v;
 }
 
-nlohmann::json toNumber(const std::string& s) {
+[[maybe_unused]] nlohmann::json toNumber(const std::string& s) {
   try {
     size_t used = 0;
     const double d = std::stod(s, &used);
@@ -210,7 +214,8 @@ void fillThermal(nlohmann::json& st) {
       section = "cached";
       continue;
     }
-    if (l.rfind("Current cooling devices", 0) == 0 || l.rfind("Temperature static thresholds", 0) == 0) {
+    if (l.rfind("Current cooling devices", 0) == 0 ||
+        l.rfind("Temperature static thresholds", 0) == 0) {
       section = "";
       continue;
     }
@@ -282,15 +287,19 @@ void fillBattery(nlohmann::json& st) {
       if (k == "level") {
         b["level"] = toNumber(v);
       } else if (k == "status") {
-        static const char* names[] = {"unknown", "unknown", "charging", "discharging", "not_charging", "full"};
+        static const char* names[] = {
+            "unknown", "unknown", "charging", "discharging", "not_charging", "full"};
         const int s = std::atoi(v.c_str());
         b["status"] = (s >= 0 && s <= 5) ? names[s] : "unknown";
       } else if (k == "AC powered") {
-        ac = v == "true"; plugKnown = true;
+        ac = v == "true";
+        plugKnown = true;
       } else if (k == "USB powered") {
-        usb = v == "true"; plugKnown = true;
+        usb = v == "true";
+        plugKnown = true;
       } else if (k == "Wireless powered") {
-        wireless = v == "true"; plugKnown = true;
+        wireless = v == "true";
+        plugKnown = true;
       } else if (k == "temperature") {
         const nlohmann::json t = toNumber(v);
         if (t.is_number()) {
@@ -321,7 +330,8 @@ std::string readSysfs(const std::string& path) {
 // /sys/class/misc/mali0/device/cur_freq is kHz, 150000 idle .. 940000).
 void fillGpuClock(nlohmann::json& st) {
   namespace fs = std::filesystem;
-  std::vector<std::pair<std::string, double>> candidates = { // path, multiplier to Hz
+  std::vector<std::pair<std::string, double>> candidates = {
+      // path, multiplier to Hz
       {"/sys/class/kgsl/kgsl-3d0/gpuclk", 1.0},
       {"/sys/class/kgsl/kgsl-3d0/devfreq/cur_freq", 1.0},
       {"/sys/class/misc/mali0/device/cur_freq", 1e3},
@@ -367,6 +377,9 @@ nlohmann::json gpuState() {
 
 namespace {
 
+constexpr unsigned long long kNvmlSwThermalSlowdown = 0x20ull;
+constexpr unsigned long long kNvmlHwThermalSlowdown = 0x40ull;
+
 bool haveNvidiaSmi() {
   const char* path = std::getenv("PATH");
   if (!path) {
@@ -381,6 +394,8 @@ bool haveNvidiaSmi() {
     }
     const std::string dir = p.substr(start, end - start);
     struct stat st{};
+    // This is an availability probe, not a check authorizing a later access to the path.
+    // NOLINTNEXTLINE(facebook-hte-BadCall-stat)
     if (!dir.empty() && stat((dir + "/nvidia-smi").c_str(), &st) == 0) {
       return true;
     }
@@ -434,10 +449,10 @@ nlohmann::json gpuState() {
   st["throttle_reasons"] = fields[4];
   try {
     const unsigned long long mask = std::stoull(fields[4], nullptr, 16);
-    // nvmlClocksThrottleReasons: SwThermalSlowdown 0x20, HwThermalSlowdown 0x40
-    const bool thermal = (mask & 0x60ull) != 0;
+    const bool thermal = (mask & (kNvmlSwThermalSlowdown | kNvmlHwThermalSlowdown)) != 0;
     st["thermal"] = thermal ? "throttled" : "ok";
   } catch (...) {
+    st["thermal"] = "unknown";
   }
   return st;
 }
@@ -453,7 +468,8 @@ double gpuClockMhzNow() {
 #if defined(__ANDROID__)
   fillGpuClock(st);
 #else
-  // Desktop: nvidia-smi is too slow to call per sample; the clock is recorded before/after the run instead.
+  // Desktop: nvidia-smi is too slow to call per sample; the clock is recorded before/after the run
+  // instead.
 #endif
   const auto& g = st["clocks_mhz"]["gpu"];
   return g.is_number() ? g.get<double>() : std::numeric_limits<double>::quiet_NaN();

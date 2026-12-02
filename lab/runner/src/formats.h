@@ -3,9 +3,12 @@
 #pragma once
 
 #include <cstdint>
+#if defined(SHADERLAB_BUCK)
+#include <xplat/graphics/igl/public/src/igl/Common.h>
+#else
+#include <igl/Common.h> // @manual
+#endif
 #include <string>
-
-#include <igl/Texture.h>
 
 namespace shaderlab {
 
@@ -24,9 +27,9 @@ void decodeToFloatRGBA(const FormatInfo& fmt, const uint8_t* src, size_t pixels,
 // Encodes `pixels` linear float32 RGBA texels from `src` into `fmt` bytes at `dst`
 // (fmt.bytesPerPixel per texel). The exact mirror of decodeToFloatRGBA and of the CPU model's
 // formats.quantize: UNORM formats clamp to [0,1], round to nearest even and turn NaN into 0;
-// RGBA8_SRGB applies the sRGB OETF to rgb before the 8-bit rounding (the hardware decodes it back on
-// sampling); half formats round to nearest even and overflow to Inf; single-channel formats keep .r
-// only (sampling returns (r, 0, 0, 1)).
+// RGBA8_SRGB applies the sRGB OETF to rgb before the 8-bit rounding (the hardware decodes it back
+// on sampling); half formats round to nearest even and overflow to Inf; single-channel formats keep
+// .r only (sampling returns (r, 0, 0, 1)).
 void encodeFromFloatRGBA(const FormatInfo& fmt, const float* src, size_t pixels, uint8_t* dst);
 
 float halfToFloat(uint16_t h);

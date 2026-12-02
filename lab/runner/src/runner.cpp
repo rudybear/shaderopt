@@ -1,23 +1,31 @@
 #include "runner.h"
 
-#include <cmath>
-#include <cstdio>
-#include <cstring>
-#include <set>
-#include <sstream>
-#include <stdexcept>
-
-#include <igl/IGL.h>
-#include <igl/TimestampQueries.h>
-#include <igl/vulkan/Common.h>
-#include <igl/vulkan/Device.h>
-#include <igl/vulkan/HWDevice.h>
-#include <igl/vulkan/VulkanContext.h>
-#include <igl/vulkan/VulkanFeatures.h>
-
+#include "bytes.h"
 #include "formats.h"
 #include "reflect.h"
 #include "sysinfo.h"
+
+#include <algorithm>
+#include <cmath>
+#if defined(SHADERLAB_BUCK)
+#include <xplat/graphics/igl/public/src/igl/IGL.h>
+#include <xplat/graphics/igl/public/src/igl/TimestampQueries.h>
+#include <xplat/graphics/igl/public/src/igl/vulkan/Common.h>
+#include <xplat/graphics/igl/public/src/igl/vulkan/Device.h>
+#include <xplat/graphics/igl/public/src/igl/vulkan/HWDevice.h>
+#include <xplat/graphics/igl/public/src/igl/vulkan/VulkanContext.h>
+#include <xplat/graphics/igl/public/src/igl/vulkan/VulkanFeatures.h>
+#else
+#include <igl/IGL.h> // @manual
+#include <igl/TimestampQueries.h> // @manual
+#include <igl/vulkan/Common.h> // @manual
+#include <igl/vulkan/Device.h> // @manual
+#include <igl/vulkan/HWDevice.h> // @manual
+#include <igl/vulkan/VulkanContext.h> // @manual
+#include <igl/vulkan/VulkanFeatures.h> // @manual
+#endif
+#include <set>
+#include <stdexcept>
 
 namespace shaderlab {
 
@@ -44,6 +52,8 @@ std::string apiVersionString(uint32_t v) {
          "." + std::to_string(VK_API_VERSION_PATCH(v));
 }
 
+constexpr uint32_t kPciVendorNvidia = 0x10DE;
+
 std::string driverVersionString(const igl::vulkan::VulkanContext& ctx) {
   const auto& drv = ctx.getVkPhysicalDeviceDriverProperties();
   if (drv.driverInfo[0] != '\0') {
@@ -51,21 +61,26 @@ std::string driverVersionString(const igl::vulkan::VulkanContext& ctx) {
   }
   const auto& props = ctx.getVkPhysicalDeviceProperties();
   const uint32_t v = props.driverVersion;
-  if (props.vendorID == 0x10DE) { // NVIDIA: 10.8.8.6 bits
+  if (props.vendorID == kPciVendorNvidia) { // NVIDIA: 10.8.8.6 bits
     return std::to_string(v >> 22) + "." + std::to_string((v >> 14) & 0xff) + "." +
            std::to_string((v >> 6) & 0xff);
   }
   return apiVersionString(v);
 }
 
-// VK_KHR_shader_float_controls2 is newer than the system Vulkan headers (1.3.275), so declare the
-// feature struct locally. sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT_CONTROLS_2_FEATURES_KHR.
+#if defined(VK_KHR_shader_float_controls2)
+using PhysicalDeviceShaderFloatControls2Features = VkPhysicalDeviceShaderFloatControls2FeaturesKHR;
+constexpr VkStructureType kStructureTypeFloatControls2 =
+    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT_CONTROLS_2_FEATURES_KHR;
+#else
+// Compatibility definition for the externally pinned Vulkan 1.3.275 headers.
 struct PhysicalDeviceShaderFloatControls2Features {
   VkStructureType sType;
   void* pNext;
   VkBool32 shaderFloatControls2;
 };
 constexpr VkStructureType kStructureTypeFloatControls2 = static_cast<VkStructureType>(1000528000);
+#endif
 
 nlohmann::json queryDeviceJson(const igl::vulkan::VulkanContext& ctx) {
   const auto& props = ctx.getVkPhysicalDeviceProperties();
@@ -84,9 +99,10 @@ nlohmann::json queryDeviceJson(const igl::vulkan::VulkanContext& ctx) {
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES};
   VkPhysicalDevice16BitStorageFeatures s16{
       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES};
-  PhysicalDeviceShaderFloatControls2Features fc2{kStructureTypeFloatControls2, nullptr, VK_FALSE};
-  const bool hasFc2Ext = ctx.features().available("VK_KHR_shader_float_controls2",
-                                                  igl::vulkan::VulkanFeatures::ExtensionType::Device);
+  PhysicalDeviceShaderFloatControls2Features fc2{
+      .sType = kStructureTypeFloatControls2, .pNext = nullptr, .shaderFloatControls2 = VK_FALSE};
+  const bool hasFc2Ext = ctx.features().available(
+      "VK_KHR_shader_float_controls2", igl::vulkan::VulkanFeatures::ExtensionType::Device);
   f16.pNext = &s16;
   s16.pNext = hasFc2Ext ? static_cast<void*>(&fc2) : nullptr;
   VkPhysicalDeviceFeatures2 f2{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
@@ -114,7 +130,8 @@ nlohmann::json queryDeviceJson(const igl::vulkan::VulkanContext& ctx) {
   const auto& enabled = ctx.features();
   d["enabled_by_igl"] = {
       {"shaderFloat16", enabled.featuresShaderFloat16Int8.shaderFloat16 == VK_TRUE},
-      {"storageBuffer16BitAccess", enabled.features16BitStorage.storageBuffer16BitAccess == VK_TRUE},
+      {"storageBuffer16BitAccess",
+       enabled.features16BitStorage.storageBuffer16BitAccess == VK_TRUE},
       {"shaderFloatControls2", false}, // IGL does not chain this feature struct
   };
   return d;
@@ -157,7 +174,20 @@ struct Gpu {
 };
 
 std::vector<uint8_t> buildUniformBuffer(const PassDesc& pass, const UniformBlock& block) {
-  std::vector<uint8_t> bytes(std::max<uint32_t>(16, (block.size + 15) & ~15u), 0);
+  const size_t bufferSize = [&]() {
+    try {
+      return uniformBufferSize(block.size);
+    } catch (const std::runtime_error& error) {
+      std::string message = "pass '";
+      message += pass.name;
+      message += "': uniform block '";
+      message += block.name;
+      message += "': ";
+      message += error.what();
+      fail(message);
+    }
+  }();
+  std::vector<uint8_t> bytes(bufferSize, 0);
   std::vector<std::string> missing;
   std::vector<std::string> mismatched;
   std::set<std::string> provided;
@@ -173,11 +203,18 @@ std::vector<uint8_t> buildUniformBuffer(const PassDesc& pass, const UniformBlock
       continue;
     }
     provided.insert(name);
-    const auto put = [&](const float* f, size_t n) {
-      if (m->offset + n * 4 > bytes.size()) {
-        fail("pass '" + pass.name + "': uniform '" + name + "' offset out of block range");
+    const auto put = [&]<typename T>(const T* values, size_t n) {
+      try {
+        writeUniformWords<T>(bytes, m->offset, std::span<const T>(values, n));
+      } catch (const std::runtime_error& error) {
+        std::string message = "pass '";
+        message += pass.name;
+        message += "': uniform '";
+        message += name;
+        message += "': ";
+        message += error.what();
+        fail(message);
       }
-      std::memcpy(bytes.data() + m->offset, f, n * 4);
     };
     std::vector<float> f(val.values.begin(), val.values.end());
     bool ok = false;
@@ -192,13 +229,13 @@ std::vector<uint8_t> buildUniformBuffer(const PassDesc& pass, const UniformBlock
       ok = val.kind == UniformValue::Kind::Int;
       if (ok) {
         const int32_t i = static_cast<int32_t>(val.values[0]);
-        std::memcpy(bytes.data() + m->offset, &i, 4);
+        put(&i, 1);
       }
       break;
     case UniformMember::Type::Vec2:
     case UniformMember::Type::Vec3:
     case UniformMember::Type::Vec4: {
-      const size_t n = m->type == UniformMember::Type::Vec2 ? 2
+      const size_t n = m->type == UniformMember::Type::Vec2   ? 2
                        : m->type == UniformMember::Type::Vec3 ? 3
                                                               : 4;
       ok = val.kind == UniformValue::Kind::Vec && val.values.size() == n;
@@ -224,7 +261,8 @@ std::vector<uint8_t> buildUniformBuffer(const PassDesc& pass, const UniformBlock
   std::vector<std::string> unset;
   for (const auto& mm : block.members) {
     if (!provided.count(mm.name)) {
-      // Padding members (name starts with "pad") are zero-filled and never required by the scenario.
+      // Padding members (name starts with "pad") are zero-filled and never required by the
+      // scenario.
       if (mm.name.rfind("pad", 0) == 0) {
         continue;
       }
@@ -294,7 +332,8 @@ OpenedDevice openDevice(const RunConfig& cfg) {
   ctxCfg.headless = false; // never VK_EXT_headless_surface (driver segfault, see DISCOVERY.md 5)
   ctxCfg.enableDescriptorIndexing = false;
   ctxCfg.applicationName = "shaderlab-runner";
-  std::unique_ptr<vulkan::VulkanContext> ctx = vulkan::HWDevice::createContext(ctxCfg, nullptr, nullptr);
+  std::unique_ptr<vulkan::VulkanContext> ctx =
+      vulkan::HWDevice::createContext(ctxCfg, nullptr, nullptr);
   if (!ctx) {
     fail("VulkanContext creation failed");
   }
@@ -308,12 +347,14 @@ OpenedDevice openDevice(const RunConfig& cfg) {
   for (size_t i = 0; i < devices.size(); ++i) {
     deviceList += "\n  [" + std::to_string(i) + "] " + devices[i].name + " (type " +
                   std::to_string(static_cast<int>(devices[i].type)) + ")";
-    out.deviceList.push_back({{"index", i}, {"name", devices[i].name}, {"type", static_cast<int>(devices[i].type)}});
+    out.deviceList.push_back(
+        {{"index", i}, {"name", devices[i].name}, {"type", static_cast<int>(devices[i].type)}});
   }
   const HWDeviceDesc* chosen = nullptr;
   if (cfg.deviceIndex >= 0) {
     if (static_cast<size_t>(cfg.deviceIndex) >= devices.size()) {
-      fail("device index " + std::to_string(cfg.deviceIndex) + " out of range; devices:" + deviceList);
+      fail("device index " + std::to_string(cfg.deviceIndex) +
+           " out of range; devices:" + deviceList);
     }
     chosen = &devices[static_cast<size_t>(cfg.deviceIndex)];
   } else {
@@ -324,15 +365,22 @@ OpenedDevice openDevice(const RunConfig& cfg) {
       }
     }
     if (!chosen && devices.size() == 1 && devices[0].type == HWDeviceType::IntegratedGpu) {
-      chosen = &devices[0]; // the only GPU (mobile SoC)
+      chosen = devices.data(); // the only GPU (mobile SoC)
     }
     if (!chosen) {
       fail("no discrete GPU found; pass --device N to pick one of:" + deviceList);
     }
   }
   out.notes.push_back("device: " + chosen->name + " (of" + deviceList + "\n)");
-  out.device = vulkan::HWDevice::create(
-      std::move(ctx), *chosen, /*width*/ 0, /*height*/ 0, 0, nullptr, nullptr, "shaderlab-runner", &res);
+  out.device = vulkan::HWDevice::create(std::move(ctx),
+                                        *chosen,
+                                        /*width*/ 0,
+                                        /*height*/ 0,
+                                        0,
+                                        nullptr,
+                                        nullptr,
+                                        "shaderlab-runner",
+                                        &res);
   check(res, "HWDevice::create");
   if (!out.device) {
     fail("HWDevice::create returned null");
@@ -341,7 +389,9 @@ OpenedDevice openDevice(const RunConfig& cfg) {
   out.deviceJson = queryDeviceJson(vctx);
   out.deviceJson["validation_layer_active"] = vctx.areValidationLayersEnabled();
   if (cfg.validation && !vctx.areValidationLayersEnabled()) {
-    out.notes.push_back("WARNING: validation requested but VK_LAYER_KHRONOS_validation is not active");
+    fail(
+        "validation requested but VK_LAYER_KHRONOS_validation is not active; "
+        "use --no-validation only for an explicitly unchecked run");
   }
   return out;
 }
@@ -413,16 +463,21 @@ RunResult runJob(const Job& job,
   // ---- inputs: float32 .npy -> sampled textures in the input's declared format ----
   // The .npy (already quantized to the format by `lab gen-inputs`) is encoded to the format's texel
   // bytes here (formats.cpp, the mirror of the readback decode), so the shader samples exactly the
-  // values the CPU model reads from the file. `_SRGB` inputs are decoded by the hardware on sampling.
+  // values the CPU model reads from the file. `_SRGB` inputs are decoded by the hardware on
+  // sampling.
   for (const auto& in : scenario.inputs) {
     const std::string& name = in.name;
     const NpyImage img = npyRead(job.inputs.at(name));
+    if (img.width == 0 || img.height == 0) {
+      fail("input '" + name + "': empty image");
+    }
     const FormatInfo& fmt = lookupFormat(in.format);
     {
       const auto caps = gpu.device->getTextureFormatCapabilities(fmt.format);
       if ((caps & ICapabilities::TextureFormatCapabilityBits::Sampled) == 0) {
         fail("input '" + name + "': format " + in.format +
-             " is not samplable on this device/IGL (caps=" + std::to_string(static_cast<int>(caps)) + ")");
+             " is not samplable on this device/IGL (caps=" +
+             std::to_string(static_cast<int>(caps)) + ")");
       }
       if ((caps & ICapabilities::TextureFormatCapabilityBits::SampledFiltered) == 0) {
         out.notes.push_back("WARNING: input '" + name + "' format " + in.format +
@@ -432,12 +487,13 @@ RunResult runJob(const Job& job,
     const size_t pixels = size_t(img.width) * img.height;
     std::vector<uint8_t> texels(pixels * fmt.bytesPerPixel);
     encodeFromFloatRGBA(fmt, img.data.data(), pixels, texels.data());
-    TextureDesc td = TextureDesc::new2D(fmt.format, img.width, img.height,
-                                        TextureDesc::TextureUsageBits::Sampled, name.c_str());
+    TextureDesc td = TextureDesc::new2D(
+        fmt.format, img.width, img.height, TextureDesc::TextureUsageBits::Sampled, name.c_str());
     auto tex = gpu.device->createTexture(td, &res);
     check(res, "createTexture(input " + name + ", " + in.format + ")");
     const Result up = tex->upload(TextureRangeDesc::new2D(0, 0, img.width, img.height),
-                                  texels.data(), size_t(img.width) * fmt.bytesPerPixel);
+                                  texels.data(),
+                                  size_t(img.width) * fmt.bytesPerPixel);
     check(up, "upload(input " + name + ", " + in.format + ")");
     gpu.inputs[name] = std::move(tex);
   }
@@ -457,7 +513,10 @@ RunResult runJob(const Job& job,
       for (const auto& x : si.otherDescriptors) {
         s += "\n  " + x;
       }
-      fail(ctxs + ": unsupported shader interface:" + s);
+      std::string message = ctxs;
+      message += ": unsupported shader interface:";
+      message += s;
+      fail(message);
     }
     if (si.outputs.empty()) {
       fail(ctxs + ": fragment shader has no location-qualified output");
@@ -496,9 +555,13 @@ RunResult runJob(const Job& job,
         for (const auto& x : nameless) {
           s += (s.empty() ? "" : "; ") + x;
         }
-        fail(ctxs + ": the SPIR-V carries no OpName debug names (" + s +
-             "). Binding is by name, so the module must keep names: compile with 'glslang -V' "
-             "(without -g0, which strips OpName) or do not run spirv-opt --strip-debug");
+        std::string message = ctxs;
+        message += ": the SPIR-V carries no OpName debug names (";
+        message += s;
+        message +=
+            "). Binding is by name, so the module must keep names: compile with 'glslang -V' "
+            "(without -g0, which strips OpName) or do not run spirv-opt --strip-debug";
+        fail(message);
       }
     }
     for (const auto& s : si.samplers) {
@@ -520,14 +583,19 @@ RunResult runJob(const Job& job,
       for (const auto& [k, v] : pd.uniforms) {
         names += (names.empty() ? "" : ", ") + k;
       }
-      fail(ctxs + ": scenario sets uniforms (" + names + ") but the shader has no uniform block");
+      std::string message = ctxs;
+      message += ": scenario sets uniforms (";
+      message += names;
+      message += ") but the shader has no uniform block";
+      fail(message);
     }
 
     // sampler name -> texture
     for (const auto& s : si.samplers) {
       const auto it = pd.samplers.find(s.name);
       if (it == pd.samplers.end()) {
-        fail(ctxs + ": shader sampler '" + s.name + "' has no entry in the scenario's samplers table");
+        fail(ctxs + ": shader sampler '" + s.name +
+             "' has no entry in the scenario's samplers table");
       }
       const auto tex = produced.find(it->second);
       if (tex == produced.end()) {
@@ -541,7 +609,12 @@ RunResult runJob(const Job& job,
         used = used || s.name == sname;
       }
       if (!used) {
-        out.notes.push_back("note: " + ctxs + " maps sampler '" + sname + "' which the shader does not declare");
+        std::string note = "note: ";
+        note += ctxs;
+        note += " maps sampler '";
+        note += sname;
+        note += "' which the shader does not declare";
+        out.notes.push_back(std::move(note));
       }
     }
 
@@ -570,7 +643,8 @@ RunResult runJob(const Job& job,
       const auto need = ICapabilities::TextureFormatCapabilityBits::Attachment |
                         ICapabilities::TextureFormatCapabilityBits::Sampled;
       if ((caps & need) != need) {
-        fail(ctxs + ": format " + pd.format + " is not usable as a sampled color attachment on this device/IGL (caps=" +
+        fail(ctxs + ": format " + pd.format +
+             " is not usable as a sampled color attachment on this device/IGL (caps=" +
              std::to_string(static_cast<int>(caps)) + ")");
       }
     }
@@ -581,16 +655,19 @@ RunResult runJob(const Job& job,
         ShaderModuleDesc::fromBinaryInput(words.data(), words.size() * 4, finfo, pd.name + ".frag"),
         &res);
     check(res, ctxs + ": createShaderModule(fragment)");
-    std::shared_ptr<IShaderStages> stages =
-        gpu.device->createShaderStages(ShaderStagesDesc::fromRenderModules(gpu.vertexModule, fragModule), &res);
+    std::shared_ptr<IShaderStages> stages = gpu.device->createShaderStages(
+        ShaderStagesDesc::fromRenderModules(gpu.vertexModule, fragModule), &res);
     check(res, ctxs + ": createShaderStages");
 
     pg.width = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(scenario.width * pd.scale)));
-    pg.height = std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(scenario.height * pd.scale)));
-    TextureDesc td = TextureDesc::new2D(
-        pg.format->format, pg.width, pg.height,
-        TextureDesc::TextureUsageBits::Sampled | TextureDesc::TextureUsageBits::Attachment,
-        pd.name.c_str());
+    pg.height =
+        std::max<uint32_t>(1, static_cast<uint32_t>(std::lround(scenario.height * pd.scale)));
+    TextureDesc td = TextureDesc::new2D(pg.format->format,
+                                        pg.width,
+                                        pg.height,
+                                        TextureDesc::TextureUsageBits::Sampled |
+                                            TextureDesc::TextureUsageBits::Attachment,
+                                        pd.name.c_str());
     pg.output = gpu.device->createTexture(td, &res);
     check(res, ctxs + ": createTexture(output " + pd.format + ")");
 
@@ -614,15 +691,17 @@ RunResult runJob(const Job& job,
   }
 
   // ---- timing ----
-  const uint32_t P = static_cast<uint32_t>(gpu.passes.size());
-  const uint32_t K = static_cast<uint32_t>(job.iterations);
-  const uint32_t slots = P * K;
+  const uint32_t passCount = static_cast<uint32_t>(gpu.passes.size());
+  const uint32_t k = static_cast<uint32_t>(job.iterations);
+  const uint32_t slots = passCount * k;
   const int inflight = std::max(1, job.inflight);
   gpu.ring.resize(static_cast<size_t>(inflight));
   for (int i = 0; i < inflight; ++i) {
     auto& q = gpu.ring[static_cast<size_t>(i)].queries;
     q = gpu.device->createTimestampQueries(slots, &res);
-    check(res, "createTimestampQueries(" + std::to_string(slots) + ") for ring slot " + std::to_string(i));
+    check(
+        res,
+        "createTimestampQueries(" + std::to_string(slots) + ") for ring slot " + std::to_string(i));
     if (!q || !q->isValid() || q->capacity() < slots) {
       fail("timestamp queries unavailable or too small (need " + std::to_string(slots) + " slots)");
     }
@@ -645,17 +724,17 @@ RunResult runJob(const Job& job,
            std::to_string(sl.submit) + ")");
     }
     if (sl.submit >= job.warmup) {
-      for (uint32_t p = 0; p < P; ++p) {
+      for (uint32_t p = 0; p < passCount; ++p) {
         double total = 0.0;
-        for (uint32_t it = 0; it < K; ++it) {
-          const TimestampQueryResult r = sl.queries->getElapsedNanosResult(it * P + p);
+        for (uint32_t it = 0; it < k; ++it) {
+          const TimestampQueryResult r = sl.queries->getElapsedNanosResult(it * passCount + p);
           if (!r.valid) {
-            fail("timestamp slot " + std::to_string(it * P + p) + " invalid in sample " +
+            fail("timestamp slot " + std::to_string(it * passCount + p) + " invalid in sample " +
                  std::to_string(sl.submit));
           }
           total += static_cast<double>(r.elapsedNanos);
         }
-        out.timingsNs[gpu.passes[p].desc->name].push_back(total / static_cast<double>(K));
+        out.timingsNs[gpu.passes[p].desc->name].push_back(total / static_cast<double>(k));
       }
       out.sampleClockMhz.push_back(clockMhz);
     }
@@ -680,26 +759,34 @@ RunResult runJob(const Job& job,
     cbd.debugName = "sample " + std::to_string(s);
     auto cmd = gpu.queue->createCommandBuffer(cbd, &res);
     check(res, "createCommandBuffer");
-    for (uint32_t it = 0; it < K; ++it) {
-      for (uint32_t p = 0; p < P; ++p) {
+    for (uint32_t it = 0; it < k; ++it) {
+      for (uint32_t p = 0; p < passCount; ++p) {
         PassGpu& pg = gpu.passes[p];
         RenderPassDesc rp;
         rp.colorAttachments.push_back({.loadAction = toLoad(pg.desc->load),
                                        .storeAction = toStore(pg.desc->store),
                                        .clearColor = {0.0f, 0.0f, 0.0f, 0.0f}});
         rp.timestampQuery.queries = sl.queries;
-        rp.timestampQuery.slotIndex = it * P + p;
+        rp.timestampQuery.slotIndex = it * passCount + p;
         auto enc = cmd->createRenderCommandEncoder(rp, pg.framebuffer, &res);
         check(res, "createRenderCommandEncoder(" + pg.desc->name + ")");
-        enc->bindViewport({0.0f, 0.0f, static_cast<float>(pg.width), static_cast<float>(pg.height), 0.0f, 1.0f});
-        enc->bindScissorRect({0, 0, pg.width, pg.height});
+        enc->bindViewport({.x = 0.0f,
+                           .y = 0.0f,
+                           .width = static_cast<float>(pg.width),
+                           .height = static_cast<float>(pg.height),
+                           .minDepth = 0.0f,
+                           .maxDepth = 1.0f});
+        enc->bindScissorRect({.x = 0, .y = 0, .width = pg.width, .height = pg.height});
         enc->bindRenderPipelineState(pg.pipeline);
         for (const auto& [binding, tex] : pg.textures) {
           enc->bindTexture(binding, BindTarget::kFragment, tex.get());
           enc->bindSamplerState(binding, BindTarget::kFragment, pg.sampler.get());
         }
         if (pg.ubo) {
-          enc->bindBuffer(pg.iface.block.binding, BindTarget::kFragment, pg.ubo.get(), 0,
+          enc->bindBuffer(pg.iface.block.binding,
+                          BindTarget::kFragment,
+                          pg.ubo.get(),
+                          0,
                           pg.ubo->getSizeInBytes());
         }
         enc->draw(3);
@@ -737,8 +824,9 @@ RunResult runJob(const Job& job,
           *gpu.queue, 0, raw.data(), TextureRangeDesc::new2D(0, 0, pg.width, pg.height), rowBytes);
       std::vector<uint8_t> topDown(raw.size());
       for (uint32_t y = 0; y < pg.height; ++y) {
-        std::memcpy(topDown.data() + size_t(y) * rowBytes,
-                    raw.data() + size_t(pg.height - 1 - y) * rowBytes, rowBytes);
+        std::copy_n(raw.data() + size_t(pg.height - 1 - y) * rowBytes,
+                    rowBytes,
+                    topDown.data() + size_t(y) * rowBytes);
       }
       NpyImage img;
       img.width = pg.width;

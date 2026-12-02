@@ -1,6 +1,8 @@
-#!/usr/bin/env python
 """make_job.py <jobdir> <scenario.toml> <input.npy> <pass>=<file.spv> ... [--samples N --iterations K --warmup W --inflight F]"""
-import json, os, sys
+
+import json
+import os
+import sys
 
 args = sys.argv[1:]
 jobdir, scenario, src = args[0], args[1], args[2]
@@ -9,17 +11,28 @@ i = 3
 while i < len(args):
     a = args[i]
     if a == "--samples":
-        samples = int(args[i + 1]); i += 2
+        samples = int(args[i + 1])
+        i += 2
     elif a == "--iterations":
-        iterations = int(args[i + 1]); i += 2
+        iterations = int(args[i + 1])
+        i += 2
     elif a == "--warmup":
-        warmup = int(args[i + 1]); i += 2
+        warmup = int(args[i + 1])
+        i += 2
     elif a == "--inflight":
-        inflight = int(args[i + 1]); i += 2
+        inflight = int(args[i + 1])
+        i += 2
     else:
-        k, v = a.split("=", 1); passes[k] = v; i += 1
+        k, v = a.split("=", 1)
+        passes[k] = v
+        i += 1
 os.makedirs(jobdir, exist_ok=True)
-rel = lambda p: os.path.relpath(os.path.abspath(p), os.path.abspath(jobdir))
+
+
+def rel(p):
+    return os.path.relpath(os.path.abspath(p), os.path.abspath(jobdir))
+
+
 job = {
     "schema": 1,
     "scenario": rel(scenario),

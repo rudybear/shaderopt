@@ -1,26 +1,30 @@
 #include "formats.h"
 
+#include "bytes.h"
+
+#include <array>
+#include <bit>
 #include <cmath>
-#include <cstring>
 #include <stdexcept>
 
 namespace shaderlab {
 
 namespace {
 
-// Contract name -> IGL enum. RGB10A2 maps to IGL RGB10_A2_UNorm_Rev = VK_FORMAT_A2R10G10B10_UNORM_PACK32
-// (R in bits 20..29, G 10..19, B 0..9, A 30..31). R11G11B10F maps to IGL B10G11R11_UFloat =
-// VK_FORMAT_B10G11R11_UFLOAT_PACK32 (R bits 0..10, G 11..21, B 22..31).
-const FormatInfo kFormats[] = {
-    {"RGBA8", igl::TextureFormat::RGBA_UNorm8, 4},
-    {"RGBA8_SRGB", igl::TextureFormat::RGBA_SRGB, 4},
-    {"RGBA16F", igl::TextureFormat::RGBA_F16, 8},
-    {"RGBA32F", igl::TextureFormat::RGBA_F32, 16},
-    {"R11G11B10F", igl::TextureFormat::B10G11R11_UFloat, 4},
-    {"RGB10A2", igl::TextureFormat::RGB10_A2_UNorm_Rev, 4},
-    {"R16F", igl::TextureFormat::R_F16, 2},
-    {"R32F", igl::TextureFormat::R_F32, 4},
-};
+// Contract name -> IGL enum. RGB10A2 maps to IGL RGB10_A2_UNorm_Rev =
+// VK_FORMAT_A2R10G10B10_UNORM_PACK32 (R in bits 20..29, G 10..19, B 0..9, A 30..31). R11G11B10F
+// maps to IGL B10G11R11_UFloat = VK_FORMAT_B10G11R11_UFLOAT_PACK32 (R bits 0..10, G 11..21,
+// B 22..31).
+const std::array<FormatInfo, 8> kFormats = {{
+    {.name = "RGBA8", .format = igl::TextureFormat::RGBA_UNorm8, .bytesPerPixel = 4},
+    {.name = "RGBA8_SRGB", .format = igl::TextureFormat::RGBA_SRGB, .bytesPerPixel = 4},
+    {.name = "RGBA16F", .format = igl::TextureFormat::RGBA_F16, .bytesPerPixel = 8},
+    {.name = "RGBA32F", .format = igl::TextureFormat::RGBA_F32, .bytesPerPixel = 16},
+    {.name = "R11G11B10F", .format = igl::TextureFormat::B10G11R11_UFloat, .bytesPerPixel = 4},
+    {.name = "RGB10A2", .format = igl::TextureFormat::RGB10_A2_UNorm_Rev, .bytesPerPixel = 4},
+    {.name = "R16F", .format = igl::TextureFormat::R_F16, .bytesPerPixel = 2},
+    {.name = "R32F", .format = igl::TextureFormat::R_F32, .bytesPerPixel = 4},
+}};
 
 float unpackUFloat(uint32_t v, uint32_t mantBits) {
   const uint32_t e = (v >> mantBits) & 0x1f;
@@ -45,8 +49,7 @@ uint32_t packUFloat(float f, uint32_t mantBits) {
     return 31u << mantBits;
   }
   // Directly on the f32 bits: the 5-bit exponent has the same bias (15) and range as half.
-  uint32_t bits = 0;
-  std::memcpy(&bits, &f, 4);
+  const uint32_t bits = std::bit_cast<uint32_t>(f);
   const int32_t e = static_cast<int32_t>((bits >> 23) & 0xff) - 127 + 15; // biased in 5-bit space
   uint32_t m = bits & 0x7fffff; // 23 fraction bits
   const uint32_t drop = 23 - mantBits;
@@ -114,23 +117,22 @@ float halfToFloat(uint16_t h) {
   } else {
     bits = (sign << 31) | ((exp + 127 - 15) << 23) | (mant << 13);
   }
-  float f = 0;
-  std::memcpy(&f, &bits, 4);
-  return f;
+  return std::bit_cast<float>(bits);
 }
 
 uint16_t floatToHalf(float f) {
-  uint32_t bits = 0;
-  std::memcpy(&bits, &f, 4);
+  const uint32_t bits = std::bit_cast<uint32_t>(f);
   const uint32_t sign = (bits >> 16) & 0x8000;
   const uint32_t exp = (bits >> 23) & 0xff;
   uint32_t mant = bits & 0x7fffff;
   if (exp == 0xff) {
-    return static_cast<uint16_t>(sign | 0x7c00 | (mant ? (0x200 | (mant >> 13)) : 0)); // Inf / quiet NaN
+    return static_cast<uint16_t>(sign | 0x7c00 | (mant ? (0x200 | (mant >> 13)) : 0)); // Inf /
+                                                                                       // quiet NaN
   }
   const int32_t e = static_cast<int32_t>(exp) - 127 + 15;
   if (e >= 31) {
-    return static_cast<uint16_t>(sign | 0x7c00); // overflow -> Inf (numpy float32 -> float16 does the same)
+    return static_cast<uint16_t>(sign | 0x7c00); // overflow -> Inf (numpy float32 -> float16 does
+                                                 // the same)
   }
   if (e <= 0) {
     if (e < -10) {
@@ -184,12 +186,12 @@ void decodeToFloatRGBA(const FormatInfo& fmt, const uint8_t* src, size_t pixels,
     float* o = dst + i * 4;
     const uint8_t* s = src + i * fmt.bytesPerPixel;
     if (name == "RGBA32F") {
-      std::memcpy(o, s, 16);
+      for (size_t c = 0; c < 4; ++c) {
+        o[c] = loadBytes<float>(s + c * sizeof(float));
+      }
     } else if (name == "RGBA16F") {
-      uint16_t h[4];
-      std::memcpy(h, s, 8);
-      for (int c = 0; c < 4; ++c) {
-        o[c] = halfToFloat(h[c]);
+      for (size_t c = 0; c < 4; ++c) {
+        o[c] = halfToFloat(loadBytes<uint16_t>(s + c * sizeof(uint16_t)));
       }
     } else if (name == "RGBA8") {
       for (int c = 0; c < 4; ++c) {
@@ -201,27 +203,23 @@ void decodeToFloatRGBA(const FormatInfo& fmt, const uint8_t* src, size_t pixels,
       }
       o[3] = s[3] / 255.0f;
     } else if (name == "R11G11B10F") {
-      uint32_t v = 0;
-      std::memcpy(&v, s, 4);
+      const uint32_t v = loadBytes<uint32_t>(s);
       o[0] = unpackUFloat(v & 0x7ff, 6);
       o[1] = unpackUFloat((v >> 11) & 0x7ff, 6);
       o[2] = unpackUFloat((v >> 22) & 0x3ff, 5);
       o[3] = 1.0f;
     } else if (name == "RGB10A2") {
-      uint32_t v = 0;
-      std::memcpy(&v, s, 4);
+      const uint32_t v = loadBytes<uint32_t>(s);
       o[0] = ((v >> 20) & 0x3ff) / 1023.0f;
       o[1] = ((v >> 10) & 0x3ff) / 1023.0f;
       o[2] = (v & 0x3ff) / 1023.0f;
       o[3] = ((v >> 30) & 0x3) / 3.0f;
     } else if (name == "R16F") {
-      uint16_t h = 0;
-      std::memcpy(&h, s, 2);
-      o[0] = halfToFloat(h);
+      o[0] = halfToFloat(loadBytes<uint16_t>(s));
       o[1] = o[2] = 0.0f;
       o[3] = 1.0f;
     } else if (name == "R32F") {
-      std::memcpy(&o[0], s, 4);
+      o[0] = loadBytes<float>(s);
       o[1] = o[2] = 0.0f;
       o[3] = 1.0f;
     } else {
@@ -236,35 +234,36 @@ void encodeFromFloatRGBA(const FormatInfo& fmt, const float* src, size_t pixels,
     const float* s = src + i * 4;
     uint8_t* o = dst + i * fmt.bytesPerPixel;
     if (name == "RGBA32F") {
-      std::memcpy(o, s, 16);
-    } else if (name == "RGBA16F") {
-      uint16_t h[4];
-      for (int c = 0; c < 4; ++c) {
-        h[c] = floatToHalf(s[c]);
+      for (size_t c = 0; c < 4; ++c) {
+        storeBytes(o + c * sizeof(float), s[c]);
       }
-      std::memcpy(o, h, 8);
+    } else if (name == "RGBA16F") {
+      for (size_t c = 0; c < 4; ++c) {
+        storeBytes(o + c * sizeof(uint16_t), floatToHalf(s[c]));
+      }
     } else if (name == "RGBA8") {
       for (int c = 0; c < 4; ++c) {
         o[c] = static_cast<uint8_t>(toUnorm(s[c], 255));
       }
     } else if (name == "RGBA8_SRGB") {
       for (int c = 0; c < 3; ++c) {
-        const float v = std::isnan(s[c]) ? 0.0f : (s[c] < 0.0f ? 0.0f : (s[c] > 1.0f ? 1.0f : s[c]));
+        const float v = std::isnan(s[c]) ? 0.0f
+                                         : (s[c] < 0.0f ? 0.0f : (s[c] > 1.0f ? 1.0f : s[c]));
         o[c] = static_cast<uint8_t>(toUnorm(linearToSrgb(v), 255));
       }
       o[3] = static_cast<uint8_t>(toUnorm(s[3], 255));
     } else if (name == "R11G11B10F") {
-      const uint32_t v = packUFloat(s[0], 6) | (packUFloat(s[1], 6) << 11) | (packUFloat(s[2], 5) << 22);
-      std::memcpy(o, &v, 4);
+      const uint32_t v =
+          packUFloat(s[0], 6) | (packUFloat(s[1], 6) << 11) | (packUFloat(s[2], 5) << 22);
+      storeBytes(o, v);
     } else if (name == "RGB10A2") {
-      const uint32_t v = (toUnorm(s[0], 1023) << 20) | (toUnorm(s[1], 1023) << 10) | toUnorm(s[2], 1023) |
-                         (toUnorm(s[3], 3) << 30);
-      std::memcpy(o, &v, 4);
+      const uint32_t v = (toUnorm(s[0], 1023) << 20) | (toUnorm(s[1], 1023) << 10) |
+                         toUnorm(s[2], 1023) | (toUnorm(s[3], 3) << 30);
+      storeBytes(o, v);
     } else if (name == "R16F") {
-      const uint16_t h = floatToHalf(s[0]);
-      std::memcpy(o, &h, 2);
+      storeBytes(o, floatToHalf(s[0]));
     } else if (name == "R32F") {
-      std::memcpy(o, &s[0], 4);
+      storeBytes(o, s[0]);
     } else {
       throw std::runtime_error("encodeFromFloatRGBA: no encoder for " + name);
     }

@@ -1,20 +1,19 @@
 // shaderlab-runner: headless IGL/Vulkan executor for lab job bundles (see lab/CONTRACTS.md).
-#include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <filesystem>
-#include <fstream>
-#include <iostream>
-#include <string>
-
-#include <nlohmann/json.hpp>
-
 #include "npy.h"
 #include "runner.h"
 #include "scenario.h"
 #include "sysinfo.h"
 #include "validation.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <nlohmann/json.hpp>
+#include <string>
 
 #ifndef SHADERLAB_IGL_COMMIT
 #define SHADERLAB_IGL_COMMIT "unknown"
@@ -32,7 +31,8 @@ void usage() {
   fprintf(stderr,
           "usage: shaderlab-runner --job <dir>/job.json --out <result_dir> [--device N] "
           "[--no-validation] [--verbose]\n"
-          "       shaderlab-runner --info [--device N] [--no-validation]   (device + state JSON on stdout)\n"
+          "       shaderlab-runner --info [--device N] [--no-validation]   (device + state JSON on "
+          "stdout)\n"
           "  env: SHADERLAB_DEVICE_INDEX=N (same as --device), SHADERLAB_VERBOSE=1\n");
 }
 
@@ -43,7 +43,8 @@ json validationJson() {
   v["warnings"] = s.warnings;
   json msgs = json::array();
   for (const auto& e : s.messages) {
-    msgs.push_back(std::to_string(e.count) + "x " + (e.isError ? "[error] " : "[warning] ") + e.text);
+    msgs.push_back(std::to_string(e.count) + "x " + (e.isError ? "[error] " : "[warning] ") +
+                   e.text);
   }
   v["messages"] = msgs;
   return v;
@@ -51,7 +52,7 @@ json validationJson() {
 
 } // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
   std::string jobPath;
   std::string outDir;
   shaderlab::RunConfig cfg;
@@ -123,7 +124,8 @@ int main(int argc, char** argv) {
   result["ok"] = false;
   result["error"] = nullptr;
   result["device"] = nullptr;
-  result["tools"] = {{"igl_commit", SHADERLAB_IGL_COMMIT}, {"runner_build", SHADERLAB_RUNNER_BUILD}};
+  result["tools"] = {{"igl_commit", SHADERLAB_IGL_COMMIT},
+                     {"runner_build", SHADERLAB_RUNNER_BUILD}};
   result["state"] = nullptr;
   result["validation"] = {{"errors", 0}, {"warnings", 0}, {"messages", json::array()}};
   result["timings_ns"] = json::object();
@@ -165,7 +167,11 @@ int main(int argc, char** argv) {
     {
       json clocks = json::array();
       for (double c : rr.sampleClockMhz) {
-        if (std::isnan(c)) { clocks.push_back(nullptr); } else { clocks.push_back(c); }
+        if (std::isnan(c)) {
+          clocks.push_back(nullptr);
+        } else {
+          clocks.push_back(c);
+        }
       }
       result["sample_clock_mhz"] = clocks;
     }
@@ -193,4 +199,7 @@ int main(int argc, char** argv) {
     writeResult();
     return 1;
   }
+} catch (const std::exception& e) {
+  fprintf(stderr, "shaderlab-runner: %s\n", e.what());
+  return 1;
 }
