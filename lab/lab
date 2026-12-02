@@ -2,4 +2,4 @@
 # Lab CLI wrapper: ./lab/lab <command> ...
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"
-cd "$HERE/tools" && exec "$HERE/../.venv/bin/python" -m labtool "$@"
+PYTHONPATH="$HERE/tools${PYTHONPATH:+:$PYTHONPATH}" exec "$HERE/../.venv/bin/python" -P -m labtool "$@"
