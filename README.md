@@ -20,7 +20,7 @@ Drivers never change what a shader computes; this lab is allowed to, within a qu
 
 ## Quick start (desktop, Linux, NVIDIA or any Vulkan 1.3 GPU)
 
-Prerequisites: a Vulkan driver, `cmake`, `ninja`, a C++20 compiler, Rust (`cargo`), Python 3.12 with `uv`, and Meta IGL cloned next to this repo (`~/sources/igl`, pinned in `lab/TOOLS.md`) with its dependencies deployed (`python3 deploy_deps.py` inside IGL). IGL's dependency bootstrap vendors glslang, SPIRV-Tools, SPIRV-Cross and SPIRV-Reflect; the lab builds them from that tree (`lab/TOOLS.md` has the exact paths and versions).
+Prerequisites: a Vulkan driver, `cmake`, `ninja`, a C++20 compiler, Rust (`cargo`), Python 3.12 with `uv`, and Meta IGL cloned next to this repo (`../igl`, pinned in `lab/TOOLS.md`; elsewhere set `LAB_IGL_DIR` and `IGL_DIR`) with its dependencies deployed (`python3 deploy_deps.py` inside IGL). IGL's dependency bootstrap vendors glslang, SPIRV-Tools, SPIRV-Cross and SPIRV-Reflect; the lab builds them from that tree (`lab/TOOLS.md` has the exact paths and versions).
 
 ```bash
 uv venv .venv --python 3.12 && uv pip install --python .venv/bin/python numpy imageio opencv-python-headless OpenEXR flip-evaluator toml
@@ -37,6 +37,26 @@ uv venv .venv --python 3.12 && uv pip install --python .venv/bin/python numpy im
 ./lab/lab report           # per-shader Pareto frontier, accepted and rejected
 ```
 
+Tool locations: by default the lab expects IGL next to this repo and uses its own build outputs. Every path can be overridden through the environment, which is how other checkouts, Windows hosts and the Buck build plug in:
+
+| Variable | Overrides | Default |
+|---|---|---|
+| `LAB_TOOLCHAIN` | where binaries come from | `oss` (this tree + IGL's vendored tools); `buck` reads them from `LAB_TOOL_DIR` |
+| `LAB_TOOL_DIR` | Buck resource directory (`buck` only) | `lab/tools/labtool/bin` |
+| `LAB_ROOT` | read-only lab inputs: shaders, scenarios, budgets and hypotheses | `lab/` |
+| `LAB_OUT` | generated builds, inputs, variants, analysis, reports and results | `LAB_ROOT` (preserves the OSS layout) |
+| `LAB_IGL_DIR` | IGL checkout | `../igl` next to this repo |
+| `LAB_GLSLANG`, `LAB_SPIRV_VAL`, `LAB_SPIRV_OPT`, `LAB_SPIRV_DIS`, `LAB_SPIRV_CROSS` | pinned tools | IGL's vendored builds (`lab/TOOLS.md`) |
+| `LAB_RUNNER`, `LAB_RUNNER_ANDROID`, `LAB_SHADER_IR` | lab binaries | `lab/runner/build/`, `lab/runner/build-android/`, `lab/crates/shader-ir/target/release/` |
+| `LAB_ADB` | adb | `~/Android/platform-tools/adb` |
+| `LAB_PYTHON` | Python for the runner selftest | `.venv/bin/python` |
+| `LAB_SELFTEST_OUT` | writable runner selftest workspace | `lab/runner/build/selftest` |
+| `LAB_SOURCE_REVISION`, `LAB_IGL_REVISION` | source revisions for packaged builds without a checkout | discovered from Git or Sapling when a checkout is available |
+
+Directory overrides (`LAB_ROOT`, `LAB_OUT`, `LAB_IGL_DIR`, `LAB_TOOL_DIR`) are made absolute relative to the caller's working directory. Changing `LAB_ROOT` selects data only: source build defaults, the sibling IGL checkout and code-revision discovery stay anchored to the source checkout. Explicit executable overrides are preserved as supplied. Relative shader, image and budget paths in `project.toml` use the data project's root (the parent of `LAB_ROOT`).
+
+`IGL_DIR` (environment or `-DIGL_DIR=`) does the same for the runner's CMake build and `build-android.sh`. The `shader-ir` integration tests and `lab/runner/selftest/run_selftest.sh` read the same `LAB_*` variables, and every `tools` block in `results.jsonl` and the build manifest records the toolchain in use. `python3 -m unittest discover -s lab/tools/tests` checks the resolution.
+
 Android: `./lab/lab android devices`, `./lab/lab android push`, then add `--android SERIAL --inflight 3 --iterations 32 --warmup 20` to any command above. `docs/ONBOARDING.md` has the device setup.
 
 ## How a variant is judged
@@ -45,7 +65,7 @@ Every variant is compiled to SPIR-V, validated, predicted in the CPU model again
 
 ## Status
 
-Desktop (RTX PRO 6000, driver 580) and one Android device class (Samsung Tab S10 Ultra, Mali-G720) are measured; see `lab/reports/`. iOS is designed but unbuilt. axiom-compute integration is through a guardian process (`lab/AXIOM_REQUESTS.md`); the lab's own IR is rspirv-based and merge-compatible with it.
+Desktop (RTX PRO 6000, driver 580) and one Android device class (Samsung Tab S10 Ultra, Mali-G720) are measured; see `lab/reports/`. iOS is designed but unbuilt. axiom-compute integration is through a guardian process (`lab/AXIOM_REQUESTS.md`). The lab uses the rspirv data representation rather than a second IR; direct typed integration requires aligning crate versions. This import uses rspirv 0.13 and does not change axiom-compute.
 
 ## License
 
