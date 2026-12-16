@@ -324,7 +324,7 @@ fn zip3(a: &CV, b: &CV, c: &CV, f: &mut dyn FnMut(&CV, &CV, &CV) -> Option<CV>) 
 
 fn map1(a: &CV, f: &mut dyn FnMut(&CV) -> Option<CV>) -> Option<CV> {
     match a {
-        CV::Comp(x) => Some(CV::Comp(x.iter().map(|p| f(p)).collect::<Option<_>>()?)),
+        CV::Comp(x) => Some(CV::Comp(x.iter().map(f).collect::<Option<_>>()?)),
         x => f(x),
     }
 }
