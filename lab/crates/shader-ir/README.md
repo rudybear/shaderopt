@@ -4,11 +4,25 @@ The shader lab's CPU model: a lossless SPIR-V IR on `rspirv` plus an interpreter
 shaders. This is the "faithful lift" half of milestone M1 (see `lab/AXIOM_REQUESTS.md`, "Agent 5,
 workaround designer": the IR *is* `rspirv::dr::Module`, never a second copy).
 
-```
+## Build and test
+
+From the repository root:
+
+```sh
 cd lab/crates/shader-ir
 cargo build --release
-cargo test                     # needs the pinned glslang; tests skip (not fail) without it
+cargo test
 ```
+
+The integration tests that compile or validate shaders use glslang and SPIRV-Tools. By default,
+the test helpers look for these executables in the vendored glslang build under an `igl` checkout
+next to this repository. See [tool versions and paths](../../TOOLS.md).
+
+If IGL is checked out elsewhere, set `LAB_IGL_DIR` to its root. To use a specific executable,
+set `LAB_GLSLANG`, `LAB_SPIRV_VAL`, or `LAB_SPIRV_OPT` to its path.
+
+Tests that need a missing tool can return early without failing. Run `cargo test -- --nocapture`
+to see `SKIP:` messages and check which tools were missing.
 
 ## Design
 
@@ -272,9 +286,7 @@ f64, f16) with all cores, about 15 s with `--threads 1`.
 
 ## Tests
 
-`cargo test` compiles GLSL with the pinned glslang
-(`~/sources/igl/third-party/deps/src/glslang/build/StandAlone/glslang`) and validates
-re-assembled modules with `spirv-val`; both are skipped, not failed, when absent. Covered: round
+See [Build and test](#build-and-test) for tool setup. Coverage includes round
 trip on the fixture (with and without `-g0`) and on every `lab/shaders/*.frag`; constant color;
 uv passthrough and orientation; loops (`for`/`while`/`do`, `continue`); if/else with discard and
 custom discard values; helper functions with `inout` parameters; `switch`, `mix(bvec)`, `any`;
